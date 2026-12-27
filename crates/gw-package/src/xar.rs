@@ -21,10 +21,12 @@ pub enum XarChecksum {
 }
 
 impl XarChecksum {
+    /// XAR header checksum algorithm identifier (`xar.h`):
+    /// 0 = NONE, 1 = SHA1, 2 = MD5, 3 = SHA256, 4 = SHA512.
     pub fn alg_id(self) -> u32 {
         match self {
             Self::Sha1 => 1,
-            Self::Sha256 => 2,
+            Self::Sha256 => 3,
         }
     }
 
@@ -60,7 +62,7 @@ impl XarChecksum {
     pub fn from_alg_id(id: u32) -> Result<Self> {
         match id {
             1 => Ok(Self::Sha1),
-            2 => Ok(Self::Sha256),
+            3 => Ok(Self::Sha256),
             other => Err(PackageError::unsupported(format!(
                 "unsupported XAR checksum algorithm id {other}"
             ))),
@@ -296,6 +298,7 @@ pub fn read_xar(bytes: &[u8]) -> Result<XarArchive> {
     }
     let toc_xml = String::from_utf8(toc_bytes)
         .map_err(|_| PackageError::invalid_format("XAR", "TOC XML is not valid UTF-8"))?;
+    crate::xml::validate_well_formed_xml(&toc_xml, "xar", "XAR")?;
 
     let heap = &bytes[heap_start..];
     // Verify TOC checksum at offset 0 of heap (or offset specified in <checksum>).
@@ -356,6 +359,7 @@ fn append_xar_node_xml<'a>(
                     "invalid XAR file name: {name:?}"
                 )));
             }
+            crate::xml::validate_xml_chars(name, "XAR file name")?;
             let offset = *heap_cursor;
             let len = data.len() as u64;
             *heap_cursor = heap_cursor
@@ -390,6 +394,7 @@ fn append_xar_node_xml<'a>(
                     "invalid XAR directory name: {name:?}"
                 )));
             }
+            crate::xml::validate_xml_chars(name, "XAR directory name")?;
             xml.push_str(&format!("{pad}<file id=\"{id}\">\n"));
             xml.push_str(&format!("{pad} <name>{}</name>\n", xml_escape(name)));
             xml.push_str(&format!("{pad} <type>directory</type>\n"));

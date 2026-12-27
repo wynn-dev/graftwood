@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::bom::{BomSummary, build_bom, verify_bom};
+use crate::bom::{BomSummary, build_bom, verify_bom_against_tree};
 use crate::cpio::{decode_cpio_gzip, encode_cpio_gzip};
 use crate::error::{PackageError, Result};
 use crate::tree::{DEFAULT_TIMESTAMP, EntryKind, FileTree};
@@ -206,6 +206,12 @@ pub fn verify_pkg(bytes: &[u8]) -> Result<PkgInfo> {
     let xar = read_xar(bytes)?;
 
     let is_product_archive = xar.files.contains_key("Distribution");
+    if is_product_archive {
+        let dist_bytes = &xar.files["Distribution"];
+        let dist_str = std::str::from_utf8(dist_bytes)
+            .map_err(|_| PackageError::invalid_format("PKG", "Distribution is not UTF-8"))?;
+        crate::xml::validate_well_formed_xml(dist_str, "installer-gui-script", "PKG")?;
+    }
     let (pkg_info_bytes, bom_bytes, payload_bytes) = if is_product_archive {
         let pkg_info_key = xar
             .files
@@ -243,29 +249,27 @@ pub fn verify_pkg(bytes: &[u8]) -> Result<PkgInfo> {
 
     let pkg_info_str = std::str::from_utf8(pkg_info_bytes)
         .map_err(|_| PackageError::invalid_format("PKG", "PackageInfo is not UTF-8"))?;
+    crate::xml::validate_well_formed_xml(pkg_info_str, "pkg-info", "PKG")?;
     let pkg_info_tag = extract_tag(pkg_info_str, "pkg-info").ok_or_else(|| {
         PackageError::invalid_format("PKG", "PackageInfo missing <pkg-info> element")
     })?;
-    let identifier = extract_attr(pkg_info_tag, "identifier")
-        .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing identifier"))?;
-    let version = extract_attr(pkg_info_tag, "version")
-        .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing version"))?;
-    let install_location = extract_attr(pkg_info_tag, "install-location").unwrap_or_default();
+    let identifier = crate::xml::unescape_xml(
+        &extract_attr(pkg_info_tag, "identifier")
+            .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing identifier"))?,
+        "PKG",
+    )?;
+    let version = crate::xml::unescape_xml(
+        &extract_attr(pkg_info_tag, "version")
+            .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing version"))?,
+        "PKG",
+    )?;
+    let install_location = crate::xml::unescape_xml(
+        &extract_attr(pkg_info_tag, "install-location").unwrap_or_default(),
+        "PKG",
+    )?;
 
-    let bom = verify_bom(bom_bytes)?;
     let payload_tree = decode_cpio_gzip(payload_bytes)?;
-
-    // BOM path_count includes root `.`, so it must equal payload_tree.entries.len() + 1.
-    if bom.path_count as usize != payload_tree.entries.len() + 1 {
-        return Err(PackageError::invalid_format(
-            "PKG",
-            format!(
-                "BOM path count ({}) does not match Payload entry count ({})",
-                bom.path_count,
-                payload_tree.entries.len() + 1
-            ),
-        ));
-    }
+    let bom = verify_bom_against_tree(bom_bytes, &payload_tree)?;
 
     Ok(PkgInfo {
         is_product_archive,
@@ -284,14 +288,20 @@ fn validate_pkg_options(options: &PkgOptions) -> Result<()> {
             "PKG identifier must not be empty",
         ));
     }
+    crate::xml::validate_xml_chars(&options.identifier, "PKG identifier")?;
     if options.version.trim().is_empty() {
         return Err(PackageError::unsupported("PKG version must not be empty"));
     }
+    crate::xml::validate_xml_chars(&options.version, "PKG version")?;
     if !options.install_location.starts_with('/') {
         return Err(PackageError::unsupported(format!(
             "PKG install_location must be an absolute path starting with '/', got {:?}",
             options.install_location
         )));
+    }
+    crate::xml::validate_xml_chars(&options.install_location, "PKG install_location")?;
+    if let Some(ref title) = options.product_title {
+        crate::xml::validate_xml_chars(title, "PKG product_title")?;
     }
     Ok(())
 }

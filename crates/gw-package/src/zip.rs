@@ -90,6 +90,12 @@ pub fn create_zip_bytes(tree: &FileTree, options: &ZipOptions) -> Result<Vec<u8>
     let mut macosx_files: Vec<(String, Vec<u8>)> = Vec::new();
 
     for entry in &tree.entries {
+        if entry.path == "__MACOSX" || entry.path.starts_with("__MACOSX/") {
+            return Err(PackageError::unsupported(format!(
+                "path '{}' conflicts with reserved '__MACOSX' AppleDouble metadata namespace",
+                entry.path
+            )));
+        }
         match &entry.kind {
             EntryKind::Directory => {
                 raw_items.push(RawZipItem {
@@ -302,6 +308,13 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
                 format!("bad or truncated local file header for '{raw_name}'"),
             ));
         }
+        let lfh_flags = read_u16_le(bytes, lfh + 6)?;
+        if (lfh_flags & 0x0008) != (flags & 0x0008) {
+            return Err(PackageError::invalid_format(
+                "ZIP",
+                format!("local header data-descriptor flag mismatch for '{raw_name}'"),
+            ));
+        }
         let lfh_method = read_u16_le(bytes, lfh + 8)?;
         if lfh_method != method {
             return Err(PackageError::invalid_format(
@@ -309,6 +322,9 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
                 format!("compression method mismatch for '{raw_name}'"),
             ));
         }
+        let lfh_crc = read_u32_le(bytes, lfh + 14)?;
+        let mut lfh_comp_size = u64::from(read_u32_le(bytes, lfh + 18)?);
+        let mut lfh_uncomp_size = u64::from(read_u32_le(bytes, lfh + 22)?);
         let lfh_name_len = read_u16_le(bytes, lfh + 26)? as usize;
         let lfh_extra_len = read_u16_le(bytes, lfh + 28)? as usize;
         let data_start = lfh
@@ -316,10 +332,10 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
             .and_then(|v| v.checked_add(lfh_name_len))
             .and_then(|v| v.checked_add(lfh_extra_len))
             .ok_or_else(|| PackageError::invalid_format("ZIP", "local header offset overflow"))?;
-        if lfh + 30 + lfh_name_len > bytes.len() {
+        if data_start > bytes.len() {
             return Err(PackageError::invalid_format(
                 "ZIP",
-                format!("truncated local header filename for '{raw_name}'"),
+                format!("truncated local header for '{raw_name}'"),
             ));
         }
         if &bytes[lfh + 30..lfh + 30 + lfh_name_len] != raw_name.as_bytes() {
@@ -327,6 +343,27 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
                 "ZIP",
                 format!("local header filename mismatch for '{raw_name}'"),
             ));
+        }
+        let lfh_extra = &bytes[lfh + 30 + lfh_name_len..data_start];
+        if (flags & 0x0008) == 0 {
+            let mut dummy_offset = 0u64;
+            apply_zip64_extra(
+                lfh_extra,
+                &mut lfh_uncomp_size,
+                &mut lfh_comp_size,
+                &mut dummy_offset,
+            )?;
+            if lfh_crc != expected_crc
+                || lfh_comp_size != comp_size
+                || lfh_uncomp_size != uncomp_size
+            {
+                return Err(PackageError::invalid_format(
+                    "ZIP",
+                    format!(
+                        "local header metadata mismatch for '{raw_name}' (crc/comp/uncomp differ from central directory)"
+                    ),
+                ));
+            }
         }
         let data_end = (data_start as u64)
             .checked_add(comp_size)
@@ -399,6 +436,11 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
                         format!("{parent}/{target_base}")
                     };
                     appledouble_entries.push((target_path, data));
+                } else {
+                    return Err(PackageError::invalid_format(
+                        "ZIP",
+                        format!("unexpected non-AppleDouble file under __MACOSX/: '{raw_name}'"),
+                    ));
                 }
             }
             cur = next_cur;
@@ -416,10 +458,14 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
             0
         };
         let file_type = unix_mode & S_IFMT;
+        let has_unix_mode = host_os == 3 && unix_mode != 0;
         let perm = (unix_mode & 0o7777) as u16;
 
         let (kind, mode) = if is_dir_name || file_type == S_IFDIR {
-            (EntryKind::Directory, if perm == 0 { 0o755 } else { perm })
+            (
+                EntryKind::Directory,
+                if has_unix_mode { perm } else { 0o755 },
+            )
         } else if file_type == S_IFLNK {
             let target = String::from_utf8(data).map_err(|_| {
                 PackageError::invalid_format(
@@ -429,10 +475,13 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
             })?;
             (
                 EntryKind::Symlink(target),
-                if perm == 0 { 0o777 } else { perm },
+                if has_unix_mode { perm } else { 0o777 },
             )
         } else {
-            (EntryKind::File(data), if perm == 0 { 0o644 } else { perm })
+            (
+                EntryKind::File(data),
+                if has_unix_mode { perm } else { 0o644 },
+            )
         };
 
         if normal_entries.contains_key(norm_path) {

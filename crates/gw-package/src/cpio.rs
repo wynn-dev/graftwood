@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 
 use flate2::{Compression, GzBuilder, read::GzDecoder};
@@ -28,6 +28,39 @@ const MAX_ODC_NAMESIZE: usize = 0o77_7777;
 /// preceding each entry, matching Apple's `ditto` / `pkgbuild` / `installer` convention.
 pub fn encode_odc_cpio(tree: &FileTree, timestamp: u64, preserve_xattrs: bool) -> Result<Vec<u8>> {
     tree.validate()?;
+    let input_paths: BTreeSet<&str> = tree.entries.iter().map(|e| e.path.as_str()).collect();
+    if preserve_xattrs {
+        for entry in &tree.entries {
+            if !entry.xattrs.is_empty() {
+                let (parent, name) = split_parent_name(&entry.path);
+                let ad_rel = if parent.is_empty() {
+                    format!("._{name}")
+                } else {
+                    format!("{parent}/._{name}")
+                };
+                if input_paths.contains(ad_rel.as_str()) {
+                    return Err(PackageError::unsupported(format!(
+                        "input entry '{ad_rel}' collides with AppleDouble metadata sidecar for '{}'",
+                        entry.path
+                    )));
+                }
+            }
+            if let EntryKind::File(data) = &entry.kind {
+                let (_, base) = split_parent_name(&entry.path);
+                if base.starts_with("._")
+                    && base.len() > 2
+                    && data.len() >= 4
+                    && u32::from_be_bytes([data[0], data[1], data[2], data[3]]) == APPLEDOUBLE_MAGIC
+                {
+                    return Err(PackageError::unsupported(format!(
+                        "raw AppleDouble sidecar file '{}' is not supported as PKG payload input; attach extended attributes to the target entry instead",
+                        entry.path
+                    )));
+                }
+            }
+        }
+    }
+
     let mut out = Vec::new();
     let mut ino: u32 = 1;
 
@@ -233,7 +266,14 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
         ));
     }
 
+    let mut seen_ad_targets: BTreeSet<String> = BTreeSet::new();
     for (target_path, ad_bytes) in appledoubles {
+        if !seen_ad_targets.insert(target_path.clone()) {
+            return Err(PackageError::invalid_format(
+                "CPIO",
+                format!("duplicate AppleDouble entry for '{target_path}'"),
+            ));
+        }
         let decoded = decode_appledouble(&ad_bytes)?;
         let entry = entries.get_mut(&target_path).ok_or_else(|| {
             PackageError::invalid_format(

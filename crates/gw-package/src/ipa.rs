@@ -4,10 +4,13 @@ use std::path::Path;
 
 use crate::error::{PackageError, Result};
 use crate::macho::{
-    PLATFORM_IOSSIMULATOR, PLATFORM_TVOSSIMULATOR, PLATFORM_WATCHOSSIMULATOR,
+    CPU_TYPE_ARM, CPU_TYPE_ARM64, CPU_TYPE_ARM64_32, FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM,
+    MH_CIGAM_64, MH_EXECUTE, MH_MAGIC, MH_MAGIC_64, PLATFORM_IOS, PLATFORM_IOSSIMULATOR,
+    PLATFORM_MACCATALYST, PLATFORM_MACOS, PLATFORM_TVOSSIMULATOR, PLATFORM_WATCHOSSIMULATOR,
     PLATFORM_XROSSIMULATOR, inspect_macho,
 };
 use crate::tree::{DEFAULT_TIMESTAMP, EntryKind, FileTree};
+use crate::xml::{unescape_xml, validate_well_formed_xml};
 use crate::zip::{ZipOptions, create_zip_bytes, read_zip};
 
 /// Options controlling `.ipa` creation.
@@ -225,56 +228,82 @@ fn validate_ios_app_tree(
 
     let (bundle_id, executable_name) = parse_plist_keys(plist_bytes, app_name)?;
 
-    if let Some(ref exe) = executable_name {
-        let exe_path = format!("{app_name}/{exe}");
-        let exe_entry = tree
-            .entries
-            .iter()
-            .find(|e| e.path == exe_path)
-            .ok_or_else(|| {
+    let exe = executable_name.as_deref().ok_or_else(|| {
+        PackageError::invalid_bundle(app_name, "Info.plist missing CFBundleExecutable")
+    })?;
+    if exe.is_empty() || exe.contains('/') || exe == "." || exe == ".." {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            format!("invalid CFBundleExecutable '{exe}'"),
+        ));
+    }
+
+    let exe_path = format!("{app_name}/{exe}");
+    let exe_entry = tree
+        .entries
+        .iter()
+        .find(|e| e.path == exe_path)
+        .ok_or_else(|| {
+            PackageError::invalid_bundle(
+                app_name,
+                format!("CFBundleExecutable '{exe}' not found at '{exe_path}'"),
+            )
+        })?;
+    if (exe_entry.mode & 0o111) == 0 {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            format!(
+                "CFBundleExecutable '{exe}' is not marked executable (mode {:04o})",
+                exe_entry.mode
+            ),
+        ));
+    }
+    match &exe_entry.kind {
+        EntryKind::File(data) => {
+            let info = inspect_macho(data).map_err(|e| {
                 PackageError::invalid_bundle(
                     app_name,
-                    format!("CFBundleExecutable '{exe}' not found at '{exe_path}'"),
+                    format!("CFBundleExecutable '{exe}' is not a valid Mach-O executable: {e}"),
                 )
             })?;
-        match &exe_entry.kind {
-            EntryKind::File(data) => {
-                if data.is_empty() {
+            for slice in &info.slices {
+                if slice.filetype != MH_EXECUTE {
                     return Err(PackageError::invalid_bundle(
                         app_name,
-                        format!("executable '{exe}' is empty"),
+                        format!(
+                            "CFBundleExecutable '{exe}' slice ({}) is not an executable Mach-O (filetype={})",
+                            slice.arch_name(),
+                            slice.filetype
+                        ),
                     ));
                 }
-                if looks_like_macho(data) {
-                    let info = inspect_macho(data)?;
-                    if reject_simulator_slices {
-                        for slice in &info.slices {
-                            if matches!(
-                                slice.platform,
-                                Some(
-                                    PLATFORM_IOSSIMULATOR
-                                        | PLATFORM_TVOSSIMULATOR
-                                        | PLATFORM_WATCHOSSIMULATOR
-                                        | PLATFORM_XROSSIMULATOR
-                                )
-                            ) {
-                                return Err(PackageError::invalid_bundle(
-                                    app_name,
-                                    format!(
-                                        "executable '{exe}' contains a simulator slice ({}); device .ipa cannot contain simulator binaries",
-                                        slice.arch_name()
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                }
+                validate_ios_device_slice(app_name, &exe_path, slice, reject_simulator_slices)?;
             }
-            _ => {
-                return Err(PackageError::invalid_bundle(
+        }
+        _ => {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                format!("CFBundleExecutable '{exe}' is not a regular file"),
+            ));
+        }
+    }
+
+    // Validate every embedded Mach-O binary (frameworks, dylibs, app extensions, plugins).
+    for entry in &tree.entries {
+        if entry.path == exe_path {
+            continue;
+        }
+        if let EntryKind::File(data) = &entry.kind
+            && looks_like_macho(data)
+        {
+            let info = inspect_macho(data).map_err(|e| {
+                PackageError::invalid_bundle(
                     app_name,
-                    format!("CFBundleExecutable '{exe}' is not a regular file"),
-                ));
+                    format!("embedded Mach-O '{}' is invalid: {e}", entry.path),
+                )
+            })?;
+            for slice in &info.slices {
+                validate_ios_device_slice(app_name, &entry.path, slice, reject_simulator_slices)?;
             }
         }
     }
@@ -282,33 +311,79 @@ fn validate_ios_app_tree(
     Ok((bundle_id, executable_name))
 }
 
+fn validate_ios_device_slice(
+    app_name: &str,
+    binary_path: &str,
+    slice: &crate::macho::MachOSliceInfo,
+    reject_simulator_slices: bool,
+) -> Result<()> {
+    if !reject_simulator_slices {
+        return Ok(());
+    }
+    match slice.platform {
+        Some(
+            PLATFORM_IOSSIMULATOR
+            | PLATFORM_TVOSSIMULATOR
+            | PLATFORM_WATCHOSSIMULATOR
+            | PLATFORM_XROSSIMULATOR,
+        ) => Err(PackageError::invalid_bundle(
+            app_name,
+            format!(
+                "binary '{binary_path}' contains a simulator slice ({}); device .ipa cannot contain simulator binaries",
+                slice.arch_name()
+            ),
+        )),
+        Some(PLATFORM_MACOS | PLATFORM_MACCATALYST) => Err(PackageError::invalid_bundle(
+            app_name,
+            format!(
+                "binary '{binary_path}' targets macOS/Catalyst ({}); device .ipa requires iOS device binaries",
+                slice.arch_name()
+            ),
+        )),
+        Some(PLATFORM_IOS) => Ok(()),
+        Some(other) => Err(PackageError::invalid_bundle(
+            app_name,
+            format!(
+                "binary '{binary_path}' targets unsupported platform {other} ({}); device .ipa requires iOS device binaries",
+                slice.arch_name()
+            ),
+        )),
+        None => {
+            if matches!(
+                slice.cputype,
+                CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32 | CPU_TYPE_ARM
+            ) {
+                Ok(())
+            } else {
+                Err(PackageError::invalid_bundle(
+                    app_name,
+                    format!(
+                        "binary '{binary_path}' has non-ARM architecture ({}) without an iOS device platform tag",
+                        slice.arch_name()
+                    ),
+                ))
+            }
+        }
+    }
+}
+
 fn looks_like_macho(data: &[u8]) -> bool {
-    if data.len() < 4 {
+    if data.len() < 8 {
         return false;
     }
     let m_be = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
     let m_le = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-    matches!(m_be, crate::macho::FAT_MAGIC | crate::macho::FAT_MAGIC_64)
-        || matches!(
-            m_le,
-            crate::macho::MH_MAGIC
-                | crate::macho::MH_MAGIC_64
-                | crate::macho::MH_CIGAM
-                | crate::macho::MH_CIGAM_64
-        )
+    if matches!(m_be, FAT_MAGIC | FAT_MAGIC_64) {
+        // Disambiguate Java .class (0xCAFEBABE with major_version >= 45 in bytes 6..8) from Fat Mach-O.
+        let nfat = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        return (1..=64).contains(&nfat);
+    }
+    matches!(m_le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64)
 }
 
 fn parse_plist_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Option<String>)> {
-    // Accept binary plist (bplist00) after validating magic + trailer length,
-    // or XML plist where we extract CFBundleIdentifier and CFBundleExecutable.
     if bytes.starts_with(b"bplist00") {
-        if bytes.len() < 40 {
-            return Err(PackageError::invalid_bundle(
-                app_name,
-                "truncated binary Info.plist",
-            ));
-        }
-        return Ok((None, None));
+        return parse_bplist00_keys(bytes, app_name);
     }
 
     let text = std::str::from_utf8(bytes).map_err(|_| {
@@ -317,24 +392,297 @@ fn parse_plist_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Opt
             "Info.plist is neither bplist00 nor valid UTF-8 XML",
         )
     })?;
-    if !text.contains("<plist") || !text.contains("<dict") {
-        return Err(PackageError::invalid_bundle(
-            app_name,
-            "Info.plist is not a valid XML property list",
-        ));
-    }
+    validate_well_formed_xml(text, "plist", "IPA Info.plist").map_err(|e| {
+        PackageError::invalid_bundle(app_name, format!("malformed XML Info.plist: {e}"))
+    })?;
 
-    let bundle_id = extract_xml_plist_string(text, "CFBundleIdentifier");
-    let executable = extract_xml_plist_string(text, "CFBundleExecutable");
+    let dict_body = extract_top_level_dict(text).ok_or_else(|| {
+        PackageError::invalid_bundle(app_name, "XML Info.plist missing top-level <dict>")
+    })?;
+    let pairs = parse_xml_dict_strings(dict_body, app_name)?;
+    let bundle_id = pairs.get("CFBundleIdentifier").cloned();
+    let executable = pairs.get("CFBundleExecutable").cloned();
     Ok((bundle_id, executable))
 }
 
-pub(crate) fn extract_xml_plist_string(xml: &str, key: &str) -> Option<String> {
-    let needle = format!("<key>{key}</key>");
-    let idx = xml.find(&needle)?;
-    let rest = &xml[idx + needle.len()..];
-    let trimmed = rest.trim_start();
-    let after_open = trimmed.strip_prefix("<string>")?;
-    let end = after_open.find("</string>")?;
-    Some(after_open[..end].to_string())
+fn extract_top_level_dict(xml: &str) -> Option<&str> {
+    let start_tag = xml.find("<dict>")?;
+    let body_start = start_tag + "<dict>".len();
+    let mut depth = 1usize;
+    let mut cur = body_start;
+    while cur < xml.len() {
+        let next_open = xml[cur..].find("<dict>");
+        let next_close = xml[cur..].find("</dict>");
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                cur += o + "<dict>".len();
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&xml[body_start..cur + c]);
+                }
+                cur += c + "</dict>".len();
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn parse_xml_dict_strings(
+    body: &str,
+    app_name: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut nested_depth = 0usize;
+
+    while i < len {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if body[i..].starts_with("<!--") {
+            if let Some(end) = body[i + 4..].find("-->") {
+                i += 4 + end + 3;
+                continue;
+            }
+            break;
+        }
+        if body[i..].starts_with("<dict>") || body[i..].starts_with("<array>") {
+            nested_depth += 1;
+            i += if body[i..].starts_with("<dict>") {
+                6
+            } else {
+                7
+            };
+            continue;
+        }
+        if body[i..].starts_with("</dict>") || body[i..].starts_with("</array>") {
+            nested_depth = nested_depth.saturating_sub(1);
+            i += if body[i..].starts_with("</dict>") {
+                7
+            } else {
+                8
+            };
+            continue;
+        }
+        if nested_depth == 0 && body[i..].starts_with("<key>") {
+            let k_start = i + "<key>".len();
+            let k_end = body[k_start..].find("</key>").ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "unclosed <key> in Info.plist")
+            })?;
+            let raw_key = &body[k_start..k_start + k_end];
+            let key = unescape_xml(raw_key, "IPA Info.plist")
+                .map_err(|e| PackageError::invalid_bundle(app_name, e.to_string()))?;
+            i = k_start + k_end + "</key>".len();
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if body[i..].starts_with("<string>") {
+                let v_start = i + "<string>".len();
+                let v_end = body[v_start..].find("</string>").ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "unclosed <string> in Info.plist")
+                })?;
+                let raw_val = &body[v_start..v_start + v_end];
+                let val = unescape_xml(raw_val, "IPA Info.plist")
+                    .map_err(|e| PackageError::invalid_bundle(app_name, e.to_string()))?;
+                out.insert(key, val);
+                i = v_start + v_end + "</string>".len();
+            } else if body[i..].starts_with("<string/>") {
+                out.insert(key, String::new());
+                i += "<string/>".len();
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    Ok(out)
+}
+
+fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Option<String>)> {
+    if bytes.len() < 40 {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "truncated binary Info.plist",
+        ));
+    }
+    let trailer = &bytes[bytes.len() - 32..];
+    let offset_int_size = trailer[6] as usize;
+    let object_ref_size = trailer[7] as usize;
+    if !matches!(offset_int_size, 1 | 2 | 4 | 8) || !matches!(object_ref_size, 1 | 2 | 4 | 8) {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "invalid bplist00 trailer integer sizes",
+        ));
+    }
+    let num_objects = u64::from_be_bytes(trailer[8..16].try_into().unwrap()) as usize;
+    let top_object = u64::from_be_bytes(trailer[16..24].try_into().unwrap()) as usize;
+    let offset_table_offset = u64::from_be_bytes(trailer[24..32].try_into().unwrap()) as usize;
+
+    let table_bytes = num_objects
+        .checked_mul(offset_int_size)
+        .ok_or_else(|| PackageError::invalid_bundle(app_name, "bplist00 offset table overflow"))?;
+    let table_end = offset_table_offset
+        .checked_add(table_bytes)
+        .ok_or_else(|| PackageError::invalid_bundle(app_name, "bplist00 offset table overflow"))?;
+    if offset_table_offset < 8
+        || table_end != bytes.len() - 32
+        || num_objects == 0
+        || top_object >= num_objects
+    {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "corrupted bplist00 offset table or trailer",
+        ));
+    }
+
+    let read_be_uint = |off: usize, width: usize| -> Result<usize> {
+        let slice = bytes
+            .get(off..off + width)
+            .ok_or_else(|| PackageError::invalid_bundle(app_name, "truncated bplist00 integer"))?;
+        let mut val = 0u64;
+        for &b in slice {
+            val = (val << 8) | u64::from(b);
+        }
+        usize::try_from(val)
+            .map_err(|_| PackageError::invalid_bundle(app_name, "bplist00 integer overflow"))
+    };
+
+    let mut offsets = Vec::with_capacity(num_objects);
+    for idx in 0..num_objects {
+        let obj_off = read_be_uint(offset_table_offset + idx * offset_int_size, offset_int_size)?;
+        if obj_off < 8 || obj_off >= offset_table_offset {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                "bplist00 object offset out of range",
+            ));
+        }
+        offsets.push(obj_off);
+    }
+
+    let read_count = |mut pos: usize, low_nibble: u8| -> Result<(usize, usize)> {
+        if low_nibble < 0x0F {
+            return Ok((low_nibble as usize, pos));
+        }
+        let int_marker = *bytes.get(pos).ok_or_else(|| {
+            PackageError::invalid_bundle(app_name, "truncated bplist00 extended length")
+        })?;
+        pos += 1;
+        if (int_marker & 0xF0) != 0x10 {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                "invalid bplist00 extended length marker",
+            ));
+        }
+        let width = 1usize << (int_marker & 0x0F);
+        if width > 8 {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                "unsupported bplist00 extended length width",
+            ));
+        }
+        let val = read_be_uint(pos, width)?;
+        Ok((val, pos + width))
+    };
+
+    let decode_string = |obj_idx: usize| -> Result<Option<String>> {
+        let obj_off = *offsets.get(obj_idx).ok_or_else(|| {
+            PackageError::invalid_bundle(app_name, "bplist00 object reference out of range")
+        })?;
+        let marker = bytes[obj_off];
+        let kind = marker & 0xF0;
+        let low = marker & 0x0F;
+        match kind {
+            0x50 => {
+                let (char_len, start) = read_count(obj_off + 1, low)?;
+                let end = start.checked_add(char_len).ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "bplist00 ASCII string overflow")
+                })?;
+                if end > offset_table_offset {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        "bplist00 ASCII string extends past object table",
+                    ));
+                }
+                let s = std::str::from_utf8(&bytes[start..end]).map_err(|_| {
+                    PackageError::invalid_bundle(app_name, "invalid ASCII/UTF-8 string in bplist00")
+                })?;
+                Ok(Some(s.to_string()))
+            }
+            0x60 => {
+                let (unit_len, start) = read_count(obj_off + 1, low)?;
+                let byte_len = unit_len.checked_mul(2).ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "bplist00 UTF-16 string overflow")
+                })?;
+                let end = start.checked_add(byte_len).ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "bplist00 UTF-16 string overflow")
+                })?;
+                if end > offset_table_offset {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        "bplist00 UTF-16 string extends past object table",
+                    ));
+                }
+                let units: Vec<u16> = bytes[start..end]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .collect();
+                let s = String::from_utf16(&units).map_err(|_| {
+                    PackageError::invalid_bundle(app_name, "invalid UTF-16 string in bplist00")
+                })?;
+                Ok(Some(s))
+            }
+            _ => Ok(None),
+        }
+    };
+
+    let root_off = offsets[top_object];
+    let root_marker = bytes[root_off];
+    if (root_marker & 0xF0) != 0xD0 {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "bplist00 root object is not a dictionary",
+        ));
+    }
+    let (pair_count, refs_start) = read_count(root_off + 1, root_marker & 0x0F)?;
+    let refs_bytes = pair_count
+        .checked_mul(2)
+        .and_then(|n| n.checked_mul(object_ref_size))
+        .ok_or_else(|| PackageError::invalid_bundle(app_name, "bplist00 dict size overflow"))?;
+    if refs_start
+        .checked_add(refs_bytes)
+        .is_none_or(|e| e > offset_table_offset)
+    {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "bplist00 root dictionary extends past object table",
+        ));
+    }
+
+    let mut bundle_id = None;
+    let mut executable = None;
+    for idx in 0..pair_count {
+        let key_ref = read_be_uint(refs_start + idx * object_ref_size, object_ref_size)?;
+        let val_ref = read_be_uint(
+            refs_start + (pair_count + idx) * object_ref_size,
+            object_ref_size,
+        )?;
+        if let Some(key) = decode_string(key_ref)? {
+            if key == "CFBundleIdentifier" {
+                bundle_id = decode_string(val_ref)?;
+            } else if key == "CFBundleExecutable" {
+                executable = decode_string(val_ref)?;
+            }
+        }
+    }
+
+    Ok((bundle_id, executable))
 }

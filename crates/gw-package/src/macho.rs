@@ -29,8 +29,41 @@ pub const CPU_SUBTYPE_ARM64_ALL: u32 = 0;
 pub const CPU_SUBTYPE_ARM64_V8: u32 = 1;
 pub const CPU_SUBTYPE_ARM64E: u32 = 2;
 
-// Load command constants.
+// Mach-O file types (<mach-o/loader.h>).
+pub const MH_OBJECT: u32 = 1;
+pub const MH_EXECUTE: u32 = 2;
+pub const MH_DYLIB: u32 = 6;
+pub const MH_BUNDLE: u32 = 8;
+
+// Load command constants (<mach-o/loader.h>).
+const LC_SEGMENT: u32 = 0x0000_0001;
+const LC_SYMTAB: u32 = 0x0000_0002;
+const LC_DYSYMTAB: u32 = 0x0000_000B;
+const LC_SEGMENT_64: u32 = 0x0000_0019;
+const LC_CODE_SIGNATURE: u32 = 0x0000_001D;
+const LC_SEGMENT_SPLIT_INFO: u32 = 0x0000_001E;
+const LC_ENCRYPTION_INFO: u32 = 0x0000_0021;
+const LC_DYLD_INFO: u32 = 0x0000_0022;
+const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+const LC_VERSION_MIN_MACOSX: u32 = 0x0000_0024;
+const LC_VERSION_MIN_IPHONEOS: u32 = 0x0000_0025;
+const LC_FUNCTION_STARTS: u32 = 0x0000_0026;
+const LC_MAIN: u32 = 0x8000_0028;
+const LC_DATA_IN_CODE: u32 = 0x0000_0029;
+const LC_DYLIB_CODE_SIGN_DRS: u32 = 0x0000_002B;
+const LC_ENCRYPTION_INFO_64: u32 = 0x0000_002C;
+const LC_LINKER_OPTIMIZATION_HINT: u32 = 0x0000_002E;
+const LC_VERSION_MIN_TVOS: u32 = 0x0000_002F;
+const LC_VERSION_MIN_WATCHOS: u32 = 0x0000_0030;
 const LC_BUILD_VERSION: u32 = 0x0000_0032;
+const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
+const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
+
+// Section types with no file backing.
+const SECTION_TYPE_MASK: u32 = 0x0000_00FF;
+const S_ZEROFILL: u32 = 0x01;
+const S_GB_ZEROFILL: u32 = 0x0C;
+const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
 
 // Platform IDs in LC_BUILD_VERSION (<mach-o/loader.h>).
 pub const PLATFORM_MACOS: u32 = 1;
@@ -398,6 +431,38 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
             u32::from_be_bytes(b)
         }
     };
+    let read64 = |off: usize| -> u64 {
+        let b = [
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+            bytes[off + 4],
+            bytes[off + 5],
+            bytes[off + 6],
+            bytes[off + 7],
+        ];
+        if little_endian {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        }
+    };
+    let file_len = bytes.len() as u64;
+    let check_range = |off: u64, size: u64, label: &str| -> Result<()> {
+        if size == 0 {
+            return Ok(());
+        }
+        let end = off
+            .checked_add(size)
+            .ok_or_else(|| PackageError::invalid_macho(format!("{label} range overflow")))?;
+        if end > file_len {
+            return Err(PackageError::invalid_macho(format!(
+                "{label} ({off}..{end}) extends past end of Mach-O slice ({file_len} bytes)"
+            )));
+        }
+        Ok(())
+    };
 
     let cputype = read32(4);
     let cpusubtype = read32(8);
@@ -430,13 +495,211 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                 "invalid load command {idx} size {cmdsize}"
             )));
         }
-        if cmd == LC_BUILD_VERSION {
-            if cmdsize < 24 {
-                return Err(PackageError::invalid_macho(
-                    "truncated LC_BUILD_VERSION load command",
-                ));
+        match cmd {
+            LC_SEGMENT => {
+                if cmdsize < 56 {
+                    return Err(PackageError::invalid_macho("truncated LC_SEGMENT"));
+                }
+                let fileoff = u64::from(read32(cur + 32));
+                let filesize = u64::from(read32(cur + 36));
+                let nsects = read32(cur + 48) as usize;
+                check_range(fileoff, filesize, "LC_SEGMENT")?;
+                let expected = 56usize
+                    .checked_add(nsects.saturating_mul(68))
+                    .ok_or_else(|| PackageError::invalid_macho("LC_SEGMENT section overflow"))?;
+                if expected > cmdsize {
+                    return Err(PackageError::invalid_macho(
+                        "LC_SEGMENT sections exceed cmdsize",
+                    ));
+                }
+                for s in 0..nsects {
+                    let soff = cur + 56 + s * 68;
+                    let sec_size = u64::from(read32(soff + 36));
+                    let sec_off = u64::from(read32(soff + 40));
+                    let reloff = u64::from(read32(soff + 48));
+                    let nreloc = u64::from(read32(soff + 52));
+                    let flags = read32(soff + 56) & SECTION_TYPE_MASK;
+                    if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL)
+                        && sec_off > 0
+                    {
+                        check_range(sec_off, sec_size, "LC_SEGMENT section")?;
+                    }
+                    if nreloc > 0 {
+                        check_range(reloff, nreloc.saturating_mul(8), "LC_SEGMENT relocations")?;
+                    }
+                }
             }
-            platform = Some(read32(cur + 8));
+            LC_SEGMENT_64 => {
+                if cmdsize < 72 {
+                    return Err(PackageError::invalid_macho("truncated LC_SEGMENT_64"));
+                }
+                let fileoff = read64(cur + 40);
+                let filesize = read64(cur + 48);
+                let nsects = read32(cur + 64) as usize;
+                check_range(fileoff, filesize, "LC_SEGMENT_64")?;
+                let expected = 72usize
+                    .checked_add(nsects.saturating_mul(80))
+                    .ok_or_else(|| PackageError::invalid_macho("LC_SEGMENT_64 section overflow"))?;
+                if expected > cmdsize {
+                    return Err(PackageError::invalid_macho(
+                        "LC_SEGMENT_64 sections exceed cmdsize",
+                    ));
+                }
+                for s in 0..nsects {
+                    let soff = cur + 72 + s * 80;
+                    let sec_size = read64(soff + 40);
+                    let sec_off = u64::from(read32(soff + 48));
+                    let reloff = u64::from(read32(soff + 56));
+                    let nreloc = u64::from(read32(soff + 60));
+                    let flags = read32(soff + 64) & SECTION_TYPE_MASK;
+                    if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL)
+                        && sec_off > 0
+                    {
+                        check_range(sec_off, sec_size, "LC_SEGMENT_64 section")?;
+                    }
+                    if nreloc > 0 {
+                        check_range(
+                            reloff,
+                            nreloc.saturating_mul(8),
+                            "LC_SEGMENT_64 relocations",
+                        )?;
+                    }
+                }
+            }
+            LC_SYMTAB => {
+                if cmdsize < 24 {
+                    return Err(PackageError::invalid_macho("truncated LC_SYMTAB"));
+                }
+                let symoff = u64::from(read32(cur + 8));
+                let nsyms = u64::from(read32(cur + 12));
+                let stroff = u64::from(read32(cur + 16));
+                let strsize = u64::from(read32(cur + 20));
+                let nlist_size = if is_64 { 16u64 } else { 12u64 };
+                if nsyms > 0 {
+                    check_range(
+                        symoff,
+                        nsyms.saturating_mul(nlist_size),
+                        "LC_SYMTAB symbols",
+                    )?;
+                }
+                check_range(stroff, strsize, "LC_SYMTAB strings")?;
+            }
+            LC_DYSYMTAB => {
+                if cmdsize < 80 {
+                    return Err(PackageError::invalid_macho("truncated LC_DYSYMTAB"));
+                }
+                let pairs = [
+                    (read32(cur + 32), read32(cur + 36), 8u64, "LC_DYSYMTAB toc"),
+                    (
+                        read32(cur + 40),
+                        read32(cur + 44),
+                        if is_64 { 56u64 } else { 52u64 },
+                        "LC_DYSYMTAB modtab",
+                    ),
+                    (
+                        read32(cur + 48),
+                        read32(cur + 52),
+                        4u64,
+                        "LC_DYSYMTAB extrefsym",
+                    ),
+                    (
+                        read32(cur + 56),
+                        read32(cur + 60),
+                        4u64,
+                        "LC_DYSYMTAB indirectsym",
+                    ),
+                    (
+                        read32(cur + 64),
+                        read32(cur + 68),
+                        8u64,
+                        "LC_DYSYMTAB extrel",
+                    ),
+                    (
+                        read32(cur + 72),
+                        read32(cur + 76),
+                        8u64,
+                        "LC_DYSYMTAB locrel",
+                    ),
+                ];
+                for (off, cnt, elem_size, label) in pairs {
+                    if cnt > 0 {
+                        check_range(u64::from(off), u64::from(cnt) * elem_size, label)?;
+                    }
+                }
+            }
+            LC_CODE_SIGNATURE
+            | LC_SEGMENT_SPLIT_INFO
+            | LC_FUNCTION_STARTS
+            | LC_DATA_IN_CODE
+            | LC_DYLIB_CODE_SIGN_DRS
+            | LC_LINKER_OPTIMIZATION_HINT
+            | LC_DYLD_EXPORTS_TRIE
+            | LC_DYLD_CHAINED_FIXUPS => {
+                if cmdsize < 16 {
+                    return Err(PackageError::invalid_macho(
+                        "truncated linkedit_data_command",
+                    ));
+                }
+                check_range(
+                    u64::from(read32(cur + 8)),
+                    u64::from(read32(cur + 12)),
+                    "linkedit data",
+                )?;
+            }
+            LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
+                if cmdsize < 48 {
+                    return Err(PackageError::invalid_macho("truncated LC_DYLD_INFO"));
+                }
+                for pair_off in [8usize, 16, 24, 32, 40] {
+                    check_range(
+                        u64::from(read32(cur + pair_off)),
+                        u64::from(read32(cur + pair_off + 4)),
+                        "LC_DYLD_INFO",
+                    )?;
+                }
+            }
+            LC_ENCRYPTION_INFO | LC_ENCRYPTION_INFO_64 => {
+                if cmdsize < 20 {
+                    return Err(PackageError::invalid_macho("truncated LC_ENCRYPTION_INFO"));
+                }
+                check_range(
+                    u64::from(read32(cur + 8)),
+                    u64::from(read32(cur + 12)),
+                    "LC_ENCRYPTION_INFO",
+                )?;
+            }
+            LC_MAIN => {
+                if cmdsize < 24 {
+                    return Err(PackageError::invalid_macho("truncated LC_MAIN"));
+                }
+                let entryoff = read64(cur + 8);
+                if entryoff > 0 && entryoff >= file_len {
+                    return Err(PackageError::invalid_macho(format!(
+                        "LC_MAIN entryoff ({entryoff}) past end of slice ({file_len})"
+                    )));
+                }
+            }
+            LC_BUILD_VERSION => {
+                if cmdsize < 24 {
+                    return Err(PackageError::invalid_macho(
+                        "truncated LC_BUILD_VERSION load command",
+                    ));
+                }
+                platform = Some(read32(cur + 8));
+            }
+            LC_VERSION_MIN_MACOSX => {
+                platform.get_or_insert(PLATFORM_MACOS);
+            }
+            LC_VERSION_MIN_IPHONEOS => {
+                platform.get_or_insert(PLATFORM_IOS);
+            }
+            LC_VERSION_MIN_TVOS => {
+                platform.get_or_insert(PLATFORM_TVOS);
+            }
+            LC_VERSION_MIN_WATCHOS => {
+                platform.get_or_insert(PLATFORM_WATCHOS);
+            }
+            _ => {}
         }
         cur += cmdsize;
     }
@@ -454,38 +717,48 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
     })
 }
 
+fn is_simulator_platform(p: u32) -> bool {
+    matches!(
+        p,
+        PLATFORM_IOSSIMULATOR
+            | PLATFORM_TVOSSIMULATOR
+            | PLATFORM_WATCHOSSIMULATOR
+            | PLATFORM_XROSSIMULATOR
+    )
+}
+
 fn validate_slice_compatibility(slices: &[MachOSliceInfo]) -> Result<()> {
-    let mut has_device_ios = false;
-    let mut has_sim_ios = false;
-    let mut has_device_tvos = false;
-    let mut has_sim_tvos = false;
-    let mut has_device_watchos = false;
-    let mut has_sim_watchos = false;
-    let mut has_device_xros = false;
-    let mut has_sim_xros = false;
+    if slices.is_empty() {
+        return Ok(());
+    }
+    let expected_filetype = slices[0].filetype;
+    let mut expected_platform: Option<u32> = None;
 
     for slice in slices {
-        match slice.platform {
-            Some(PLATFORM_IOS) => has_device_ios = true,
-            Some(PLATFORM_IOSSIMULATOR) => has_sim_ios = true,
-            Some(PLATFORM_TVOS) => has_device_tvos = true,
-            Some(PLATFORM_TVOSSIMULATOR) => has_sim_tvos = true,
-            Some(PLATFORM_WATCHOS) => has_device_watchos = true,
-            Some(PLATFORM_WATCHOSSIMULATOR) => has_sim_watchos = true,
-            Some(PLATFORM_XROS) => has_device_xros = true,
-            Some(PLATFORM_XROSSIMULATOR) => has_sim_xros = true,
-            _ => {}
+        if slice.filetype != expected_filetype {
+            return Err(PackageError::invalid_macho(format!(
+                "cannot combine Mach-O slices with mismatched file types ({} vs {})",
+                expected_filetype, slice.filetype
+            )));
         }
-    }
-
-    if (has_device_ios && has_sim_ios)
-        || (has_device_tvos && has_sim_tvos)
-        || (has_device_watchos && has_sim_watchos)
-        || (has_device_xros && has_sim_xros)
-    {
-        return Err(PackageError::invalid_macho(
-            "cannot combine device and simulator slices in a universal binary (use an XCFramework instead)",
-        ));
+        if let Some(p) = slice.platform {
+            if let Some(prev) = expected_platform {
+                if prev != p {
+                    let prev_sim = is_simulator_platform(prev);
+                    let cur_sim = is_simulator_platform(p);
+                    if prev_sim != cur_sim {
+                        return Err(PackageError::invalid_macho(
+                            "cannot combine device and simulator Mach-O slices in a single universal binary; use an XCFramework instead",
+                        ));
+                    }
+                    return Err(PackageError::invalid_macho(format!(
+                        "cannot combine Mach-O slices targeting different platforms ({prev} vs {p}); use an XCFramework instead"
+                    )));
+                }
+            } else {
+                expected_platform = Some(p);
+            }
+        }
     }
     Ok(())
 }

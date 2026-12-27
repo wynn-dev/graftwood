@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 
 use crate::error::{PackageError, Result};
@@ -122,10 +123,11 @@ impl FileTree {
 
     /// Validate all paths, modes, symlinks, and extended attributes in the tree.
     pub fn validate(&self) -> Result<()> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut kinds: BTreeMap<&str, bool> = BTreeMap::new();
         for entry in &self.entries {
             validate_relative_path(&entry.path)?;
-            if !seen.insert(entry.path.as_str()) {
+            let is_dir = matches!(entry.kind, EntryKind::Directory);
+            if kinds.insert(entry.path.as_str(), is_dir).is_some() {
                 return Err(PackageError::unsupported(format!(
                     "duplicate path in tree: {}",
                     entry.path
@@ -148,6 +150,21 @@ impl FileTree {
                 }
             }
         }
+        // Reject conflicting entry types where an ancestor of a path is a file or symlink.
+        for entry in &self.entries {
+            let mut prefix = entry.path.as_str();
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                if let Some(&is_dir) = kinds.get(parent)
+                    && !is_dir
+                {
+                    return Err(PackageError::unsupported(format!(
+                        "path conflict: ancestor '{parent}' of '{}' is not a directory",
+                        entry.path
+                    )));
+                }
+                prefix = parent;
+            }
+        }
         Ok(())
     }
 
@@ -155,8 +172,23 @@ impl FileTree {
     /// symlinks, POSIX permissions, and extended attributes.
     pub fn write_to_dir(&self, dest: &Path) -> Result<()> {
         self.validate()?;
-        fs::create_dir_all(dest)
-            .map_err(|e| PackageError::io(format!("create dir {}", dest.display()), e))?;
+        match fs::symlink_metadata(dest) {
+            Ok(meta) => {
+                if !meta.file_type().is_dir() {
+                    return Err(PackageError::unsupported(format!(
+                        "destination {} is not a real directory",
+                        dest.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(dest)
+                    .map_err(|e| PackageError::io(format!("create dir {}", dest.display()), e))?;
+            }
+            Err(e) => {
+                return Err(PackageError::io(format!("stat {}", dest.display()), e));
+            }
+        }
 
         // Create directories first, then files & symlinks, then apply directory
         // permissions/xattrs bottom-up so read-only directories don't block child creation.
@@ -165,34 +197,56 @@ impl FileTree {
             let target_path = dest.join(&entry.path);
             match &entry.kind {
                 EntryKind::Directory => {
-                    fs::create_dir_all(&target_path).map_err(|e| {
-                        PackageError::io(format!("create dir {}", target_path.display()), e)
-                    })?;
+                    ensure_real_dir(dest, &entry.path)?;
                     deferred_dirs.push(entry);
                 }
                 EntryKind::File(data) => {
-                    if let Some(parent) = target_path.parent() {
-                        fs::create_dir_all(parent).map_err(|e| {
-                            PackageError::io(format!("create parent {}", parent.display()), e)
+                    let (parent_rel, _) = split_parent_name(&entry.path);
+                    ensure_real_dir(dest, parent_rel)?;
+                    if let Ok(meta) = fs::symlink_metadata(&target_path) {
+                        if meta.file_type().is_dir() {
+                            return Err(PackageError::unsupported(format!(
+                                "cannot overwrite existing directory {} with regular file",
+                                target_path.display()
+                            )));
+                        }
+                        // Unlink existing file or symlink so we never follow a symlink target.
+                        fs::remove_file(&target_path).map_err(|e| {
+                            PackageError::io(
+                                format!("remove existing {}", target_path.display()),
+                                e,
+                            )
                         })?;
                     }
-                    fs::write(&target_path, data).map_err(|e| {
+                    let mut file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&target_path)
+                        .map_err(|e| {
+                            PackageError::io(format!("create file {}", target_path.display()), e)
+                        })?;
+                    file.write_all(data).map_err(|e| {
                         PackageError::io(format!("write file {}", target_path.display()), e)
                     })?;
-                    fs::set_permissions(
-                        &target_path,
-                        fs::Permissions::from_mode(u32::from(entry.mode & 0o7777)),
-                    )
-                    .map_err(|e| PackageError::io(format!("chmod {}", target_path.display()), e))?;
+                    // Apply xattrs while the file is still writable (mode 0600),
+                    // then restore the entry's final POSIX permission bits.
                     apply_xattrs(&target_path, &entry.xattrs, false)?;
+                    file.set_permissions(fs::Permissions::from_mode(u32::from(
+                        entry.mode & 0o7777,
+                    )))
+                    .map_err(|e| PackageError::io(format!("chmod {}", target_path.display()), e))?;
                 }
                 EntryKind::Symlink(link_target) => {
-                    if let Some(parent) = target_path.parent() {
-                        fs::create_dir_all(parent).map_err(|e| {
-                            PackageError::io(format!("create parent {}", parent.display()), e)
-                        })?;
-                    }
-                    if fs::symlink_metadata(&target_path).is_ok() {
+                    let (parent_rel, _) = split_parent_name(&entry.path);
+                    ensure_real_dir(dest, parent_rel)?;
+                    if let Ok(meta) = fs::symlink_metadata(&target_path) {
+                        if meta.file_type().is_dir() {
+                            return Err(PackageError::unsupported(format!(
+                                "cannot overwrite existing directory {} with symlink",
+                                target_path.display()
+                            )));
+                        }
                         fs::remove_file(&target_path).map_err(|e| {
                             PackageError::io(
                                 format!("remove existing {}", target_path.display()),
@@ -213,6 +267,14 @@ impl FileTree {
         // Apply directory xattrs and permissions in reverse order (deepest first).
         for entry in deferred_dirs.into_iter().rev() {
             let target_path = dest.join(&entry.path);
+            let meta = fs::symlink_metadata(&target_path)
+                .map_err(|e| PackageError::io(format!("stat {}", target_path.display()), e))?;
+            if !meta.file_type().is_dir() {
+                return Err(PackageError::unsupported(format!(
+                    "expected real directory at {}",
+                    target_path.display()
+                )));
+            }
             apply_xattrs(&target_path, &entry.xattrs, false)?;
             fs::set_permissions(
                 &target_path,
@@ -222,6 +284,35 @@ impl FileTree {
         }
         Ok(())
     }
+}
+
+/// Ensure every component of `rel_dir` under `dest` is a real (non-symlink) directory.
+fn ensure_real_dir(dest: &Path, rel_dir: &str) -> Result<()> {
+    if rel_dir.is_empty() {
+        return Ok(());
+    }
+    let mut cur = dest.to_path_buf();
+    for part in rel_dir.split('/') {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if !meta.file_type().is_dir() {
+                    return Err(PackageError::unsupported(format!(
+                        "ancestor path {} exists and is not a real directory",
+                        cur.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur)
+                    .map_err(|e| PackageError::io(format!("create dir {}", cur.display()), e))?;
+            }
+            Err(e) => {
+                return Err(PackageError::io(format!("stat {}", cur.display()), e));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_children(dir: &Path, prefix: &str, entries: &mut Vec<TreeEntry>) -> Result<()> {

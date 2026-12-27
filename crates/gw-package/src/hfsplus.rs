@@ -564,7 +564,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
                     "attribute name exceeds key length",
                 ));
             }
-            let attr_name = decode_utf16_be(&rec[14..14 + attr_name_len * 2])?;
+            let attr_name = decode_utf16_be_raw(&rec[14..14 + attr_name_len * 2])?;
             let val_off = 2 + key_len;
             if val_off + 4 > rec.len() {
                 return Err(PackageError::invalid_format(
@@ -608,10 +608,17 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
                     )));
                 }
             };
-            xattrs_by_cnid
+            if xattrs_by_cnid
                 .entry(file_id)
                 .or_default()
-                .insert(attr_name, attr_val);
+                .insert(attr_name.clone(), attr_val)
+                .is_some()
+            {
+                return Err(PackageError::invalid_format(
+                    "HFS+",
+                    format!("duplicate extended attribute '{attr_name}' on CNID {file_id}"),
+                ));
+            }
         }
     }
 
@@ -1492,23 +1499,41 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
     Ok(out)
 }
 
+/// Returns true for Unicode ranges excluded from HFS+ TN1150 NFD decomposition.
+fn is_hfs_non_decomposed(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x2000..=0x2FFF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0x2F800..=0x2FAFF).contains(&cp)
+}
+
 /// Encode a UTF-8 filename into HFS+ NFD UTF-16 code units (respecting TN1150's
 /// non-decomposed ranges U+2000..=U+2FFF, U+F900..=U+FAFF, U+2F800..=U+2FAFF).
+///
+/// Full string-level NFD (including canonical combining-class reordering) is applied
+/// across each maximal run of decomposable characters so canonically equivalent
+/// combining sequences normalize identically.
 fn encode_hfs_name(name: &str) -> Result<Vec<u16>> {
     let mut u16s = Vec::with_capacity(name.len());
-    for ch in name.chars() {
-        let cp = ch as u32;
-        if (0x2000..=0x2FFF).contains(&cp)
-            || (0xF900..=0xFAFF).contains(&cp)
-            || (0x2F800..=0x2FAFF).contains(&cp)
-        {
+    let mut run_start: Option<usize> = None;
+    for (idx, ch) in name.char_indices() {
+        if is_hfs_non_decomposed(ch) {
+            if let Some(start) = run_start.take() {
+                for dch in name[start..idx].nfd() {
+                    let mut tmp = [0u16; 2];
+                    u16s.extend_from_slice(dch.encode_utf16(&mut tmp));
+                }
+            }
             let mut tmp = [0u16; 2];
             u16s.extend_from_slice(ch.encode_utf16(&mut tmp));
-        } else {
-            for dch in ch.nfd() {
-                let mut tmp = [0u16; 2];
-                u16s.extend_from_slice(dch.encode_utf16(&mut tmp));
-            }
+        } else if run_start.is_none() {
+            run_start = Some(idx);
+        }
+    }
+    if let Some(start) = run_start {
+        for dch in name[start..].nfd() {
+            let mut tmp = [0u16; 2];
+            u16s.extend_from_slice(dch.encode_utf16(&mut tmp));
         }
     }
     if u16s.len() > 255 {
@@ -1529,7 +1554,7 @@ fn encode_hfs_attr_name(name: &str) -> Result<Vec<u16>> {
     Ok(u16s)
 }
 
-fn decode_utf16_be(bytes: &[u8]) -> Result<String> {
+fn decode_utf16_be_raw(bytes: &[u8]) -> Result<String> {
     if !bytes.len().is_multiple_of(2) {
         return Err(PackageError::invalid_format(
             "HFS+",
@@ -1542,9 +1567,13 @@ fn decode_utf16_be(bytes: &[u8]) -> Result<String> {
         .iter()
         .map(|c| u16::from_be_bytes([c[0], c[1]]))
         .collect();
-    let s = String::from_utf16(&units)
-        .map_err(|_| PackageError::invalid_format("HFS+", "invalid UTF-16 sequence"))?;
-    // Normalize back to NFC for consistent comparison with Linux/UTF-8 input paths.
+    String::from_utf16(&units)
+        .map_err(|_| PackageError::invalid_format("HFS+", "invalid UTF-16 sequence"))
+}
+
+fn decode_utf16_be(bytes: &[u8]) -> Result<String> {
+    let s = decode_utf16_be_raw(bytes)?;
+    // Normalize catalog filenames back to NFC for consistent comparison with Linux/UTF-8 paths.
     Ok(s.nfc().collect())
 }
 

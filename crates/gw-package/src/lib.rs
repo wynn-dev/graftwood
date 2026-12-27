@@ -27,6 +27,7 @@ pub mod macho;
 pub mod pkg;
 pub mod tree;
 pub mod xar;
+pub(crate) mod xml;
 pub mod zip;
 
 pub use dmg::{

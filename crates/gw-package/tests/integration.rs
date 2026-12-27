@@ -645,3 +645,749 @@ fn unsupported_special_file_fifo_is_refused() {
     let err = FileTree::from_path(tmp.path(), false).unwrap_err();
     assert!(matches!(err, PackageError::Unsupported { .. }));
 }
+
+// --- Regression tests for edge cases and strict validation ---
+
+/// Helper to build a minimal binary plist (`bplist00`) dictionary of string -> string pairs.
+fn make_bplist00_dict(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"bplist00");
+    let count = pairs.len();
+    // Object 0: root dict; objects 1..=count: keys; objects count+1..=2*count: values.
+    let mut offsets: Vec<u32> = Vec::with_capacity(1 + 2 * count);
+
+    offsets.push(out.len() as u32);
+    assert!(count < 15);
+    out.push(0xD0 | (count as u8));
+    for i in 0..count {
+        out.push((1 + i) as u8);
+    }
+    for i in 0..count {
+        out.push((1 + count + i) as u8);
+    }
+
+    for &(k, _) in pairs {
+        offsets.push(out.len() as u32);
+        write_bplist_ascii(&mut out, k);
+    }
+    for &(_, v) in pairs {
+        offsets.push(out.len() as u32);
+        write_bplist_ascii(&mut out, v);
+    }
+
+    let offset_table_offset = out.len() as u64;
+    for off in &offsets {
+        out.extend_from_slice(&off.to_be_bytes());
+    }
+
+    // 32-byte trailer: 6 unused, offset_int_size=4, object_ref_size=1, num_objects, top_object=0, offset_table_offset
+    out.extend_from_slice(&[0u8; 6]);
+    out.push(4); // offset_int_size
+    out.push(1); // object_ref_size
+    out.extend_from_slice(&(offsets.len() as u64).to_be_bytes());
+    out.extend_from_slice(&0u64.to_be_bytes()); // top_object
+    out.extend_from_slice(&offset_table_offset.to_be_bytes());
+    out
+}
+
+fn write_bplist_ascii(out: &mut Vec<u8>, s: &str) {
+    assert!(s.is_ascii());
+    if s.len() < 15 {
+        out.push(0x50 | (s.len() as u8));
+    } else {
+        out.push(0x5F);
+        out.push(0x10); // 1-byte int
+        out.push(s.len() as u8);
+    }
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn make_synthetic_macho_with_filetype(
+    cputype: u32,
+    cpusubtype: u32,
+    filetype: u32,
+    platform: u32,
+    payload_tag: &[u8],
+) -> Vec<u8> {
+    let mut buf = make_synthetic_macho(cputype, cpusubtype, platform, payload_tag);
+    buf[12..16].copy_from_slice(&filetype.to_le_bytes());
+    buf
+}
+
+fn make_synthetic_macho_with_segment(
+    cputype: u32,
+    cpusubtype: u32,
+    platform: u32,
+    fileoff: u64,
+    filesize: u64,
+    actual_len: usize,
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    // mach_header_64 (32 bytes): 2 commands (LC_BUILD_VERSION 24B + LC_SEGMENT_64 72B = 96B)
+    buf.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
+    buf.extend_from_slice(&cputype.to_le_bytes());
+    buf.extend_from_slice(&cpusubtype.to_le_bytes());
+    buf.extend_from_slice(&gw_package::macho::MH_EXECUTE.to_le_bytes());
+    buf.extend_from_slice(&2u32.to_le_bytes());
+    buf.extend_from_slice(&96u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+
+    // LC_BUILD_VERSION (24 bytes)
+    buf.extend_from_slice(&0x32u32.to_le_bytes());
+    buf.extend_from_slice(&24u32.to_le_bytes());
+    buf.extend_from_slice(&platform.to_le_bytes());
+    buf.extend_from_slice(&0x000F_0000u32.to_le_bytes());
+    buf.extend_from_slice(&0x001B_0000u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+
+    // LC_SEGMENT_64 (72 bytes)
+    buf.extend_from_slice(&0x19u32.to_le_bytes()); // LC_SEGMENT_64
+    buf.extend_from_slice(&72u32.to_le_bytes());
+    let mut segname = [0u8; 16];
+    segname[..6].copy_from_slice(b"__TEXT");
+    buf.extend_from_slice(&segname);
+    buf.extend_from_slice(&0x1_0000_0000u64.to_le_bytes()); // vmaddr
+    buf.extend_from_slice(&filesize.to_le_bytes()); // vmsize
+    buf.extend_from_slice(&fileoff.to_le_bytes()); // fileoff
+    buf.extend_from_slice(&filesize.to_le_bytes()); // filesize
+    buf.extend_from_slice(&5u32.to_le_bytes()); // maxprot
+    buf.extend_from_slice(&5u32.to_le_bytes()); // initprot
+    buf.extend_from_slice(&0u32.to_le_bytes()); // nsects
+    buf.extend_from_slice(&0u32.to_le_bytes()); // flags
+
+    if buf.len() < actual_len {
+        buf.resize(actual_len, 0);
+    }
+    buf
+}
+
+#[test]
+fn zip_extraction_does_not_follow_existing_symlinks_or_conflicting_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside_file = tmp.path().join("outside.txt");
+    fs::write(&outside_file, b"untouched").unwrap();
+    let outside_dir = tmp.path().join("outside_dir");
+    fs::create_dir_all(&outside_dir).unwrap();
+
+    // Case 1: replacing an existing symlink with a regular file must unlink the symlink,
+    // never writing through it to outside_file.
+    let dest1 = tmp.path().join("dest1");
+    fs::create_dir_all(dest1.join("App")).unwrap();
+    symlink(&outside_file, dest1.join("App/data.txt")).unwrap();
+
+    let tree1 = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "App".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "App/data.txt".to_string(),
+                mode: 0o600,
+                kind: EntryKind::File(b"new-content".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    let zip1 = tmp.path().join("replace_link.zip");
+    fs::write(
+        &zip1,
+        create_zip_bytes(&tree1, &ZipOptions::default()).unwrap(),
+    )
+    .unwrap();
+    extract_zip_file(&zip1, &dest1).unwrap();
+    assert_eq!(fs::read(&outside_file).unwrap(), b"untouched");
+    assert_eq!(
+        fs::read(dest1.join("App/data.txt")).unwrap(),
+        b"new-content"
+    );
+    assert!(
+        !fs::symlink_metadata(dest1.join("App/data.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    // Case 2: a symlinked parent directory in destination must be refused, never traversed.
+    let dest2 = tmp.path().join("dest2");
+    fs::create_dir_all(dest2.join("App")).unwrap();
+    symlink(&outside_dir, dest2.join("App/sub")).unwrap();
+
+    let tree2 = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "App".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "App/sub".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "App/sub/pwn.txt".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(b"nope".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    let zip2 = tmp.path().join("link_parent.zip");
+    fs::write(
+        &zip2,
+        create_zip_bytes(&tree2, &ZipOptions::default()).unwrap(),
+    )
+    .unwrap();
+    assert!(extract_zip_file(&zip2, &dest2).is_err());
+    assert!(!outside_dir.join("pwn.txt").exists());
+
+    // Case 3: FileTree::validate refuses conflicting ancestor types (file as parent).
+    let bad_tree = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "a".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(b"x".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "a/b".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(b"y".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    assert!(bad_tree.validate().is_err());
+}
+
+#[test]
+fn xar_sha256_uses_standard_algorithm_id_3_and_rejects_md5_id_2() {
+    let tree = FileTree {
+        entries: vec![TreeEntry {
+            path: "hello.txt".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"hello".to_vec()),
+            xattrs: BTreeMap::new(),
+        }],
+    };
+    let mut opts = PkgOptions::new("org.graftwood.sha256", "1.0", "/Applications");
+    opts.checksum = XarChecksum::Sha256;
+    let pkg = create_pkg_bytes(&tree, &opts, None).unwrap();
+
+    // XAR header offset 24..28 holds cksum_alg: 1=SHA1, 2=MD5, 3=SHA256.
+    let header_alg = u32::from_be_bytes(pkg[24..28].try_into().unwrap());
+    assert_eq!(header_alg, 3, "XAR SHA-256 header algorithm ID must be 3");
+    assert!(verify_pkg(&pkg).is_ok());
+
+    // Header algorithm ID 2 (MD5) must be rejected.
+    let mut md5_pkg = pkg.clone();
+    md5_pkg[24..28].copy_from_slice(&2u32.to_be_bytes());
+    assert!(verify_pkg(&md5_pkg).is_err());
+}
+
+#[test]
+fn truncated_macho_segment_and_incompatible_slices_are_refused() {
+    // M3: thin Mach-O truncated after load commands but before LC_SEGMENT_64 filesize
+    let full_arm = make_synthetic_macho_with_segment(
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        PLATFORM_MACOS,
+        0,
+        16384,
+        16384,
+    );
+    let full_x86 = make_synthetic_macho_with_segment(
+        CPU_TYPE_X86_64,
+        CPU_SUBTYPE_X86_64_ALL,
+        PLATFORM_MACOS,
+        0,
+        16384,
+        16384,
+    );
+    assert!(inspect_macho(&full_arm).is_ok());
+    assert!(create_universal(&[&full_arm, &full_x86]).is_ok());
+
+    let cut_arm = &full_arm[..1024];
+    assert!(inspect_macho(cut_arm).is_err());
+    assert!(create_universal(&[cut_arm, &full_x86]).is_err());
+
+    // M4: combining MH_OBJECT + MH_EXECUTE must fail
+    let obj_x86 = make_synthetic_macho_with_filetype(
+        CPU_TYPE_X86_64,
+        CPU_SUBTYPE_X86_64_ALL,
+        gw_package::macho::MH_OBJECT,
+        PLATFORM_MACOS,
+        b"obj",
+    );
+    let exe_arm = make_synthetic_macho_with_filetype(
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        gw_package::macho::MH_EXECUTE,
+        PLATFORM_MACOS,
+        b"exe",
+    );
+    assert!(create_universal(&[&obj_x86, &exe_arm]).is_err());
+
+    // M4: combining macOS x86_64 + iOS arm64 executables must fail
+    let mac_x86 = make_synthetic_macho(
+        CPU_TYPE_X86_64,
+        CPU_SUBTYPE_X86_64_ALL,
+        PLATFORM_MACOS,
+        b"mac",
+    );
+    let ios_arm = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios");
+    assert!(create_universal(&[&mac_x86, &ios_arm]).is_err());
+}
+
+#[test]
+fn ipa_parses_bplist_and_xml_entities_and_validates_all_macho_binaries() {
+    let ios_exe = make_synthetic_macho(
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        PLATFORM_IOS,
+        b"ios-exe",
+    );
+    let mac_exe = make_synthetic_macho(
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        PLATFORM_MACOS,
+        b"mac-exe",
+    );
+    let sim_exe = make_synthetic_macho(
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        PLATFORM_IOSSIMULATOR,
+        b"sim-exe",
+    );
+    let ios_dylib = make_synthetic_macho_with_filetype(
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        gw_package::macho::MH_DYLIB,
+        PLATFORM_IOS,
+        b"ios-dylib",
+    );
+
+    // M5: valid bplist00 with existing executable succeeds, missing executable fails.
+    let bplist = make_bplist00_dict(&[
+        ("CFBundleIdentifier", "org.graftwood.bplist"),
+        ("CFBundleExecutable", "Demo"),
+    ]);
+    let bplist_ok_tree = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "Demo.app".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Demo".to_string(),
+                mode: 0o755,
+                kind: EntryKind::File(ios_exe.clone()),
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Info.plist".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(bplist.clone()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    let ipa = create_ipa_bytes(&bplist_ok_tree, &IpaOptions::default()).unwrap();
+    let info = verify_ipa(&ipa).unwrap();
+    assert_eq!(info.executable_name.as_deref(), Some("Demo"));
+    assert_eq!(
+        info.bundle_identifier.as_deref(),
+        Some("org.graftwood.bplist")
+    );
+
+    let bplist_missing_exe = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "Demo.app".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Info.plist".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(bplist),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    assert!(create_ipa_bytes(&bplist_missing_exe, &IpaOptions::default()).is_err());
+
+    // M5: truncated XML plist is refused.
+    let trunc_xml_tree = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "Demo.app".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Info.plist".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(b"<plist><dict>".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    assert!(create_ipa_bytes(&trunc_xml_tree, &IpaOptions::default()).is_err());
+
+    // M5: XML-escaped executable name A&amp;B resolves to file A&B.
+    let escaped_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.graftwood.amp</string>
+<key>CFBundleExecutable</key><string>A&amp;B</string>
+</dict></plist>"#;
+    let escaped_tree = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "Demo.app".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/A&B".to_string(),
+                mode: 0o755,
+                kind: EntryKind::File(ios_exe.clone()),
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Info.plist".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(escaped_plist.as_bytes().to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    let escaped_ipa = create_ipa_bytes(&escaped_tree, &IpaOptions::default()).unwrap();
+    let escaped_info = verify_ipa(&escaped_ipa).unwrap();
+    assert_eq!(escaped_info.executable_name.as_deref(), Some("A&B"));
+
+    // M6: 1-byte non-Mach-O, non-executable mode 0o644, macOS binary, and MH_DYLIB are refused.
+    let make_demo = |mode: u16, bin: Vec<u8>| {
+        FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "Demo.app".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Demo".to_string(),
+                mode,
+                kind: EntryKind::File(bin),
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "Demo.app/Info.plist".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(
+                    b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string></dict></plist>"
+                        .to_vec(),
+                ),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    }
+    };
+    assert!(create_ipa_bytes(&make_demo(0o755, b"!".to_vec()), &IpaOptions::default()).is_err());
+    assert!(create_ipa_bytes(&make_demo(0o644, ios_exe.clone()), &IpaOptions::default()).is_err());
+    assert!(create_ipa_bytes(&make_demo(0o755, mac_exe), &IpaOptions::default()).is_err());
+    assert!(create_ipa_bytes(&make_demo(0o755, ios_dylib), &IpaOptions::default()).is_err());
+
+    // M7: embedded simulator framework binary inside iOS app is refused.
+    let mut embedded_sim = make_demo(0o755, ios_exe);
+    embedded_sim.entries.push(TreeEntry {
+        path: "Demo.app/Frameworks".to_string(),
+        mode: 0o755,
+        kind: EntryKind::Directory,
+        xattrs: BTreeMap::new(),
+    });
+    embedded_sim.entries.push(TreeEntry {
+        path: "Demo.app/Frameworks/F.framework".to_string(),
+        mode: 0o755,
+        kind: EntryKind::Directory,
+        xattrs: BTreeMap::new(),
+    });
+    embedded_sim.entries.push(TreeEntry {
+        path: "Demo.app/Frameworks/F.framework/F".to_string(),
+        mode: 0o755,
+        kind: EntryKind::File(sim_exe),
+        xattrs: BTreeMap::new(),
+    });
+    embedded_sim
+        .entries
+        .sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    assert!(create_ipa_bytes(&embedded_sim, &IpaOptions::default()).is_err());
+}
+
+#[test]
+fn zip_preserves_readonly_xattrs_zero_mode_and_validates_macosx_and_lfh() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // M8: read-only 0o444 file with xattr extracts cleanly as non-root.
+    let mut xattrs = BTreeMap::new();
+    xattrs.insert("user.graftwood.ro".to_string(), b"val".to_vec());
+    let ro_tree = FileTree {
+        entries: vec![TreeEntry {
+            path: "readonly.txt".to_string(),
+            mode: 0o444,
+            kind: EntryKind::File(b"immutable".to_vec()),
+            xattrs,
+        }],
+    };
+    let ro_zip = tmp.path().join("ro.zip");
+    fs::write(
+        &ro_zip,
+        create_zip_bytes(&ro_tree, &ZipOptions::default()).unwrap(),
+    )
+    .unwrap();
+    let ro_out = tmp.path().join("ro_out");
+    extract_zip_file(&ro_zip, &ro_out).unwrap();
+    let roundtrip_ro = FileTree::from_path(&ro_out.join("readonly.txt"), true).unwrap();
+    assert_eq!(roundtrip_ro, ro_tree);
+
+    // M9: explicit 0o0000 permissions survive ZIP round-trip.
+    let zero_tree = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "locked_dir".to_string(),
+                mode: 0o0000,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "locked_dir/secret.bin".to_string(),
+                mode: 0o0000,
+                kind: EntryKind::File(b"zero-perm".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    let zero_zip = create_zip_bytes(&zero_tree, &ZipOptions::default()).unwrap();
+    let parsed_zero = read_zip(&zero_zip).unwrap();
+    assert_eq!(parsed_zero, zero_tree);
+
+    // M10: __MACOSX input paths are refused by create_zip_bytes.
+    let macosx_tree = FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "__MACOSX".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "__MACOSX/hidden.txt".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(b"dropped?".to_vec()),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+    assert!(create_zip_bytes(&macosx_tree, &ZipOptions::default()).is_err());
+
+    // M11: tampering with local file header comp_size/crc32/uncomp_size is refused.
+    let simple_tree = FileTree {
+        entries: vec![TreeEntry {
+            path: "a.txt".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"hello world".to_vec()),
+            xattrs: BTreeMap::new(),
+        }],
+    };
+    let good_zip = create_zip_bytes(&simple_tree, &ZipOptions::default()).unwrap();
+    let mut bad_lfh_crc = good_zip.clone();
+    bad_lfh_crc[14] ^= 0x01; // LFH CRC32
+    assert!(read_zip(&bad_lfh_crc).is_err());
+
+    let mut bad_lfh_comp = good_zip.clone();
+    bad_lfh_comp[18] ^= 0x01; // LFH compressed size
+    assert!(read_zip(&bad_lfh_comp).is_err());
+
+    let mut bad_lfh_uncomp = good_zip;
+    bad_lfh_uncomp[22] ^= 0x01; // LFH uncompressed size
+    assert!(read_zip(&bad_lfh_uncomp).is_err());
+}
+
+#[test]
+fn dmg_detects_combining_mark_collision_preserves_distinct_xattrs_and_checks_xml() {
+    // M12: canonically equivalent combining mark orderings must collide in HFS+.
+    let mut comb_entries = vec![
+        TreeEntry {
+            path: "a\u{0301}\u{0323}".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"first".to_vec()),
+            xattrs: BTreeMap::new(),
+        },
+        TreeEntry {
+            path: "a\u{0323}\u{0301}".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"second".to_vec()),
+            xattrs: BTreeMap::new(),
+        },
+    ];
+    comb_entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let comb_tree = FileTree {
+        entries: comb_entries,
+    };
+    let err = create_dmg_bytes(&comb_tree, &DmgOptions::new("Comb"), None).unwrap_err();
+    assert!(
+        err.to_string().contains("collision"),
+        "expected HFS+ collision error, got: {err}"
+    );
+
+    // M13: distinct NFC vs NFD extended attribute names survive DMG round-trip without colliding.
+    let mut xattrs = BTreeMap::new();
+    xattrs.insert("user.caf\u{00e9}".to_string(), b"nfc-val".to_vec());
+    xattrs.insert("user.cafe\u{0301}".to_string(), b"nfd-val".to_vec());
+    let xattr_tree = FileTree {
+        entries: vec![TreeEntry {
+            path: "item.txt".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"data".to_vec()),
+            xattrs,
+        }],
+    };
+    let dmg = create_dmg_bytes(&xattr_tree, &DmgOptions::new("Xattrs"), None).unwrap();
+    let verified = verify_dmg(&dmg).unwrap();
+    assert_eq!(verified.hfs.tree, xattr_tree);
+
+    // M14: corrupting </plist> to </plisX> in UDIF XML must be refused by verify_dmg.
+    let mut bad_xml_dmg = dmg;
+    let needle = b"</plist>";
+    let pos = bad_xml_dmg
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("UDIF XML contains </plist>");
+    bad_xml_dmg[pos + 6] = b'X'; // </plisX>
+    assert!(verify_dmg(&bad_xml_dmg).is_err());
+}
+
+#[test]
+fn pkg_rejects_appledouble_collision_mismatched_bom_and_invalid_xml_chars() {
+    // M15: input containing both `data` (with xattr) and `._data` must be refused.
+    let mut xattrs = BTreeMap::new();
+    xattrs.insert("user.tag".to_string(), b"v".to_vec());
+    let mut dup_entries = vec![
+        TreeEntry {
+            path: "Dup.app".to_string(),
+            mode: 0o755,
+            kind: EntryKind::Directory,
+            xattrs: BTreeMap::new(),
+        },
+        TreeEntry {
+            path: "Dup.app/data".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"payload".to_vec()),
+            xattrs,
+        },
+        TreeEntry {
+            path: "Dup.app/._data".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"preexisting".to_vec()),
+            xattrs: BTreeMap::new(),
+        },
+    ];
+    dup_entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let dup_tree = FileTree {
+        entries: dup_entries,
+    };
+    let opts = PkgOptions::new("org.graftwood.dup", "1.0", "/Applications");
+    assert!(create_pkg_bytes(&dup_tree, &opts, None).is_err());
+
+    // M16: swapping Bom for a different BOM with the same entry count must be refused by verify_pkg.
+    let tree_a = FileTree {
+        entries: vec![TreeEntry {
+            path: "alpha.txt".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"aaa".to_vec()),
+            xattrs: BTreeMap::new(),
+        }],
+    };
+    let tree_b = FileTree {
+        entries: vec![TreeEntry {
+            path: "beta.txt".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"bbb".to_vec()),
+            xattrs: BTreeMap::new(),
+        }],
+    };
+    let pkg_a = create_pkg_bytes(&tree_a, &opts, None).unwrap();
+    let xar_a = gw_package::xar::read_xar(&pkg_a).unwrap();
+    let bom_b = build_bom(&tree_b, DEFAULT_TIMESTAMP).unwrap();
+    let swapped_xar = gw_package::xar::write_xar(
+        &[
+            gw_package::xar::XarNode::File {
+                name: "Bom".to_string(),
+                data: bom_b,
+            },
+            gw_package::xar::XarNode::File {
+                name: "PackageInfo".to_string(),
+                data: xar_a.files["PackageInfo"].clone(),
+            },
+            gw_package::xar::XarNode::File {
+                name: "Payload".to_string(),
+                data: xar_a.files["Payload"].clone(),
+            },
+        ],
+        XarChecksum::Sha1,
+        "2026-01-01T00:00:00Z",
+        None,
+    )
+    .unwrap();
+    assert!(verify_pkg(&swapped_xar).is_err());
+
+    // M17: XML 1.0 forbidden control characters in product_title / options are refused.
+    let mut bad_title_opts = PkgOptions::new("org.graftwood.xml", "1.0", "/Applications");
+    bad_title_opts.product_title = Some("Bad\u{0001}Title".to_string());
+    assert!(create_pkg_bytes(&tree_a, &bad_title_opts, None).is_err());
+
+    // M17: malformed Distribution XML in an incoming product archive is refused by verify_pkg.
+    let bad_dist_xar = gw_package::xar::write_xar(
+        &[
+            gw_package::xar::XarNode::File {
+                name: "Distribution".to_string(),
+                data: b"<?xml version=\"1.0\"?><installer-gui-script><title>Bad\x01</title></installer-gui-script>".to_vec(),
+            },
+            gw_package::xar::XarNode::Directory {
+                name: "xml.pkg".to_string(),
+                children: vec![
+                    gw_package::xar::XarNode::File {
+                        name: "Bom".to_string(),
+                        data: xar_a.files["Bom"].clone(),
+                    },
+                    gw_package::xar::XarNode::File {
+                        name: "PackageInfo".to_string(),
+                        data: xar_a.files["PackageInfo"].clone(),
+                    },
+                    gw_package::xar::XarNode::File {
+                        name: "Payload".to_string(),
+                        data: xar_a.files["Payload"].clone(),
+                    },
+                ],
+            },
+        ],
+        XarChecksum::Sha1,
+        "2026-01-01T00:00:00Z",
+        None,
+    )
+    .unwrap();
+    assert!(verify_pkg(&bad_dist_xar).is_err());
+}

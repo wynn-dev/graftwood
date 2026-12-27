@@ -746,6 +746,7 @@ fn build_udif_xml_plist(blkx_entries: &[(String, i32, Vec<u8>)]) -> String {
 }
 
 fn extract_blkx_mish_blobs(xml: &str) -> Result<Vec<Vec<u8>>> {
+    crate::xml::validate_well_formed_xml(xml, "plist", "DMG")?;
     let blkx_start = xml
         .find("<key>blkx</key>")
         .ok_or_else(|| PackageError::invalid_format("DMG", "missing blkx array in XML plist"))?;

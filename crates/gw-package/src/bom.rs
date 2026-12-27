@@ -371,16 +371,19 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
         ));
     }
 
-    // Walk the Paths tree down to leaves and verify the total entry count matches path_count.
-    let counted = count_bom_tree_entries(bytes, &blocks, root_idx, 0)?;
-    if counted != path_count {
+    // Walk the Paths tree down to leaves, parse every record, and verify path_count & structure.
+    let mut raw_entries = Vec::new();
+    collect_bom_tree_entries(bytes, &blocks, root_idx, 0, &mut raw_entries)?;
+    if raw_entries.len() as u32 != path_count {
         return Err(PackageError::invalid_format(
             "BOM",
             format!(
-                "Paths tree count mismatch: header says {path_count}, leaves contain {counted}"
+                "Paths tree count mismatch: header says {path_count}, leaves contain {}",
+                raw_entries.len()
             ),
         ));
     }
+    let _ = reconstruct_bom_paths(&raw_entries)?;
 
     Ok(BomSummary {
         path_count,
@@ -389,12 +392,175 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
     })
 }
 
-fn count_bom_tree_entries(
+/// Strictly verify a BOM and check that its recorded paths, entry types, POSIX modes,
+/// sizes, symlink targets, and POSIX `cksum` values match `tree` 1-to-1.
+pub(crate) fn verify_bom_against_tree(bytes: &[u8], tree: &FileTree) -> Result<BomSummary> {
+    if bytes.len() < BOM_HEADER_SIZE {
+        return Err(PackageError::invalid_format(
+            "BOM",
+            "truncated header (fewer than 512 bytes)",
+        ));
+    }
+    let summary = verify_bom(bytes)?;
+
+    let index_offset = read_u32_be(bytes, 16)? as usize;
+    let vars_offset = read_u32_be(bytes, 24)? as usize;
+    let ptr_count = read_u32_be(bytes, index_offset)? as usize;
+    let mut blocks = Vec::with_capacity(ptr_count);
+    for i in 0..ptr_count {
+        let off = index_offset + 4 + i * 8;
+        let addr = read_u32_be(bytes, off)? as usize;
+        let len = read_u32_be(bytes, off + 4)? as usize;
+        blocks.push((addr, len));
+    }
+    let var_count = read_u32_be(bytes, vars_offset)? as usize;
+    let mut cur = vars_offset + 4;
+    let mut paths_idx = 0usize;
+    for _ in 0..var_count {
+        let block_idx = read_u32_be(bytes, cur)? as usize;
+        let name_len = bytes[cur + 4] as usize;
+        cur += 5;
+        let name = std::str::from_utf8(&bytes[cur..cur + name_len])
+            .map_err(|_| PackageError::invalid_format("BOM", "non-UTF-8 BOMVar name"))?;
+        cur += name_len;
+        if name == "Paths" {
+            paths_idx = block_idx;
+            break;
+        }
+    }
+    let (p_addr, _) = blocks[paths_idx];
+    let root_idx = read_u32_be(bytes, p_addr + 8)? as usize;
+
+    let mut raw_entries = Vec::new();
+    collect_bom_tree_entries(bytes, &blocks, root_idx, 0, &mut raw_entries)?;
+    let bom_paths = reconstruct_bom_paths(&raw_entries)?;
+
+    if bom_paths.len() != tree.entries.len() {
+        return Err(PackageError::invalid_format(
+            "PKG",
+            format!(
+                "BOM entry count ({}) does not match Payload entry count ({})",
+                bom_paths.len(),
+                tree.entries.len()
+            ),
+        ));
+    }
+
+    for entry in &tree.entries {
+        let bom_item = bom_paths.get(&entry.path).ok_or_else(|| {
+            PackageError::invalid_format(
+                "PKG",
+                format!("BOM missing payload path '{}'", entry.path),
+            )
+        })?;
+        let expected_perm = entry.mode & 0o7777;
+        match (&entry.kind, bom_item) {
+            (EntryKind::Directory, BomItemKind::Dir(mode)) => {
+                if *mode != expected_perm {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM mode mismatch on directory '{}': BOM has 0o{:o}, Payload has 0o{:o}",
+                            entry.path, mode, expected_perm
+                        ),
+                    ));
+                }
+            }
+            (EntryKind::File(data), BomItemKind::File { mode, size, cksum }) => {
+                if *mode != expected_perm {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM mode mismatch on file '{}': BOM has 0o{:o}, Payload has 0o{:o}",
+                            entry.path, mode, expected_perm
+                        ),
+                    ));
+                }
+                if u64::from(*size) != data.len() as u64 {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM size mismatch on file '{}': BOM has {}, Payload has {}",
+                            entry.path,
+                            size,
+                            data.len()
+                        ),
+                    ));
+                }
+                let expected_cksum = posix_cksum(data);
+                if *cksum != expected_cksum {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM checksum mismatch on file '{}': BOM has {}, Payload has {}",
+                            entry.path, cksum, expected_cksum
+                        ),
+                    ));
+                }
+            }
+            (
+                EntryKind::Symlink(target),
+                BomItemKind::Symlink {
+                    mode,
+                    target: bom_target,
+                    cksum,
+                },
+            ) => {
+                if *mode != expected_perm {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM mode mismatch on symlink '{}': BOM has 0o{:o}, Payload has 0o{:o}",
+                            entry.path, mode, expected_perm
+                        ),
+                    ));
+                }
+                if bom_target != target {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM symlink target mismatch on '{}': BOM has '{}', Payload has '{}'",
+                            entry.path, bom_target, target
+                        ),
+                    ));
+                }
+                let expected_cksum = posix_cksum(target.as_bytes());
+                if *cksum != expected_cksum {
+                    return Err(PackageError::invalid_format(
+                        "PKG",
+                        format!(
+                            "BOM checksum mismatch on symlink '{}': BOM has {}, Payload has {}",
+                            entry.path, cksum, expected_cksum
+                        ),
+                    ));
+                }
+            }
+            _ => {
+                return Err(PackageError::invalid_format(
+                    "PKG",
+                    format!("BOM entry type mismatch on '{}'", entry.path),
+                ));
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+struct ParsedBomRecord {
+    id: u32,
+    parent_id: u32,
+    name: String,
+    kind: BomItemKind,
+}
+
+fn collect_bom_tree_entries(
     bytes: &[u8],
     blocks: &[(usize, usize)],
     node_idx: usize,
     depth: usize,
-) -> Result<u32> {
+    out: &mut Vec<ParsedBomRecord>,
+) -> Result<()> {
     if depth > 16 {
         return Err(PackageError::invalid_format(
             "BOM",
@@ -429,8 +595,9 @@ fn count_bom_tree_entries(
                     "leaf entry references out-of-range block",
                 ));
             }
+            out.push(parse_bom_leaf_record(bytes, blocks, val_idx, key_idx)?);
         }
-        Ok(count as u32)
+        Ok(())
     } else if is_leaf == 0 {
         if 12 + (count + 1) * 8 > len {
             return Err(PackageError::invalid_format(
@@ -438,7 +605,6 @@ fn count_bom_tree_entries(
                 "BOMPaths branch node trailing child exceeds block length",
             ));
         }
-        let mut total = 0u32;
         for i in 0..=count {
             let off = addr + 12 + i * 8;
             let child_idx = read_u32_be(bytes, off)? as usize;
@@ -455,17 +621,222 @@ fn count_bom_tree_entries(
                     "branch separator references out-of-range key block",
                 ));
             }
-            total = total
-                .checked_add(count_bom_tree_entries(bytes, blocks, child_idx, depth + 1)?)
-                .ok_or_else(|| PackageError::invalid_format("BOM", "entry count overflow"))?;
+            collect_bom_tree_entries(bytes, blocks, child_idx, depth + 1, out)?;
         }
-        Ok(total)
+        Ok(())
     } else {
         Err(PackageError::invalid_format(
             "BOM",
             format!("invalid BOMPaths isLeaf flag {is_leaf}"),
         ))
     }
+}
+
+fn parse_bom_leaf_record(
+    bytes: &[u8],
+    blocks: &[(usize, usize)],
+    val_idx: usize,
+    key_idx: usize,
+) -> Result<ParsedBomRecord> {
+    let (k_addr, k_len) = blocks[key_idx];
+    if k_len < 6 {
+        return Err(PackageError::invalid_format(
+            "BOM",
+            "truncated BOMFile key block",
+        ));
+    }
+    let parent_id = read_u32_be(bytes, k_addr)?;
+    let raw_name = &bytes[k_addr + 4..k_addr + k_len];
+    let name_no_nul = raw_name
+        .strip_suffix(&[0])
+        .ok_or_else(|| PackageError::invalid_format("BOM", "BOMFile key missing NUL terminator"))?;
+    let name = std::str::from_utf8(name_no_nul)
+        .map_err(|_| PackageError::invalid_format("BOM", "non-UTF-8 BOMFile name"))?
+        .to_string();
+
+    let (v_addr, v_len) = blocks[val_idx];
+    if v_len < 8 {
+        return Err(PackageError::invalid_format(
+            "BOM",
+            "truncated BOMPathInfo1 block",
+        ));
+    }
+    let id = read_u32_be(bytes, v_addr)?;
+    let info2_idx = read_u32_be(bytes, v_addr + 4)? as usize;
+    if info2_idx == 0 || info2_idx >= blocks.len() {
+        return Err(PackageError::invalid_format(
+            "BOM",
+            "BOMPathInfo1 references out-of-range BOMPathInfo2 block",
+        ));
+    }
+    let (i2_addr, i2_len) = blocks[info2_idx];
+    let info2 = &bytes[i2_addr..i2_addr + i2_len];
+    let kind = decode_path_info2(info2)?;
+
+    Ok(ParsedBomRecord {
+        id,
+        parent_id,
+        name,
+        kind,
+    })
+}
+
+fn decode_path_info2(buf: &[u8]) -> Result<BomItemKind> {
+    if buf.len() < 23 {
+        return Err(PackageError::invalid_format(
+            "BOM",
+            "truncated BOMPathInfo2 block",
+        ));
+    }
+    let bom_type = buf[0];
+    let mode = u16::from_be_bytes([buf[4], buf[5]]) & 0o7777;
+    let size = u32::from_be_bytes([buf[18], buf[19], buf[20], buf[21]]);
+    match bom_type {
+        BOM_TYPE_DIR => Ok(BomItemKind::Dir(mode)),
+        BOM_TYPE_FILE => {
+            if buf.len() < 27 {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    "truncated file BOMPathInfo2 block",
+                ));
+            }
+            let cksum = u32::from_be_bytes([buf[23], buf[24], buf[25], buf[26]]);
+            Ok(BomItemKind::File { mode, size, cksum })
+        }
+        BOM_TYPE_SYMLINK => {
+            if buf.len() < 31 {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    "truncated symlink BOMPathInfo2 block",
+                ));
+            }
+            let cksum = u32::from_be_bytes([buf[23], buf[24], buf[25], buf[26]]);
+            let link_len = u32::from_be_bytes([buf[27], buf[28], buf[29], buf[30]]) as usize;
+            if link_len == 0 || 31 + link_len > buf.len() {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    "invalid symlink target length in BOMPathInfo2",
+                ));
+            }
+            let raw_target = &buf[31..31 + link_len];
+            let target_no_nul = raw_target.strip_suffix(&[0]).ok_or_else(|| {
+                PackageError::invalid_format("BOM", "BOM symlink target missing NUL terminator")
+            })?;
+            let target = std::str::from_utf8(target_no_nul)
+                .map_err(|_| PackageError::invalid_format("BOM", "non-UTF-8 BOM symlink target"))?
+                .to_string();
+            if target.len() != size as usize {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    format!(
+                        "BOM symlink size field ({size}) does not match target length ({})",
+                        target.len()
+                    ),
+                ));
+            }
+            Ok(BomItemKind::Symlink {
+                mode,
+                target,
+                cksum,
+            })
+        }
+        other => Err(PackageError::unsupported(format!(
+            "unsupported BOM entry type {other}"
+        ))),
+    }
+}
+
+fn reconstruct_bom_paths(records: &[ParsedBomRecord]) -> Result<BTreeMap<String, BomItemKind>> {
+    let mut by_id: BTreeMap<u32, &ParsedBomRecord> = BTreeMap::new();
+    let mut root_id: Option<u32> = None;
+
+    for rec in records {
+        if by_id.insert(rec.id, rec).is_some() {
+            return Err(PackageError::invalid_format(
+                "BOM",
+                format!("duplicate BOM entry id {}", rec.id),
+            ));
+        }
+        if rec.parent_id == 0 {
+            if rec.name != "." || !matches!(rec.kind, BomItemKind::Dir(_)) {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    format!("unexpected root BOM entry '{}'", rec.name),
+                ));
+            }
+            if root_id.replace(rec.id).is_some() {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    "multiple root '.' entries in BOM",
+                ));
+            }
+        }
+    }
+
+    let root_id = root_id
+        .ok_or_else(|| PackageError::invalid_format("BOM", "missing root '.' entry in BOM"))?;
+
+    let mut out = BTreeMap::new();
+    for rec in records {
+        if rec.id == root_id {
+            continue;
+        }
+        let mut parts: Vec<&str> = vec![rec.name.as_str()];
+        let mut cur_parent = rec.parent_id;
+        let mut hops = 0usize;
+        while cur_parent != root_id {
+            hops += 1;
+            if hops > records.len() {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    "cycle in BOM parent links",
+                ));
+            }
+            let parent_rec = by_id.get(&cur_parent).ok_or_else(|| {
+                PackageError::invalid_format(
+                    "BOM",
+                    format!(
+                        "BOM entry '{}' references missing parent id {}",
+                        rec.name, cur_parent
+                    ),
+                )
+            })?;
+            if !matches!(parent_rec.kind, BomItemKind::Dir(_)) {
+                return Err(PackageError::invalid_format(
+                    "BOM",
+                    format!("BOM parent '{}' is not a directory", parent_rec.name),
+                ));
+            }
+            parts.push(parent_rec.name.as_str());
+            cur_parent = parent_rec.parent_id;
+        }
+        parts.reverse();
+        let full_path = parts.join("/");
+        let cloned = match &rec.kind {
+            BomItemKind::Dir(m) => BomItemKind::Dir(*m),
+            BomItemKind::File { mode, size, cksum } => BomItemKind::File {
+                mode: *mode,
+                size: *size,
+                cksum: *cksum,
+            },
+            BomItemKind::Symlink {
+                mode,
+                target,
+                cksum,
+            } => BomItemKind::Symlink {
+                mode: *mode,
+                target: target.clone(),
+                cksum: *cksum,
+            },
+        };
+        if out.insert(full_path.clone(), cloned).is_some() {
+            return Err(PackageError::invalid_format(
+                "BOM",
+                format!("duplicate reconstructed BOM path '{full_path}'"),
+            ));
+        }
+    }
+    Ok(out)
 }
 
 enum BomItemKind {
