@@ -1,6 +1,6 @@
 // The shared memory, its lock and its allocator, and how threads sleep and are woken.
 #include "layer.h"
-#include <sched.h>
+#include <linux/futex.h>
 #include <sys/mman.h>
 
 __thread struct self self;
@@ -85,7 +85,6 @@ void lock(void) {
   enter();
   take();
 }
-void watches_poke(void);
 void unlock(void) {
   while (ARENA->reap) {  // what a destroyed port left behind
     struct msg *m = ARENA->reap;
@@ -115,7 +114,7 @@ void wait_prepare(struct queue *q, struct port *p) {
   uint32_t w = W_SPIN;
   if (self.deferred) atomic_compare_exchange_strong(&t->word, &w, W_SIGNAL);
 }
-static void unlink_thr(struct thr *t) {
+void unlink_thr(struct thr *t) {
   struct queue *q = t->queue;
   if (!q) return;
   if (t->prev) t->prev->next = t->next;

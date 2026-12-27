@@ -12,7 +12,7 @@
 typedef int sig_atomic_t;
 
 int sigaction(int, const struct sigaction *, struct sigaction *) GW_CALL(sigaction);
-void (*signal(int, void (*)(int)) GW_CALL(signal))(int);
+void (*signal(int, void (*)(int)))(int) GW_CALL(signal);
 int sigprocmask(int, const sigset_t *, sigset_t *) GW_CALL(sigprocmask);
 int sigpending(sigset_t *) GW_CALL(sigpending);
 int sigsuspend(const sigset_t *) GW_CALL(sigsuspend);

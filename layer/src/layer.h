@@ -121,6 +121,8 @@ struct arena {
   struct msg *reap;
   void *blocks[40];
   uint64_t brk;
+  bool has_keeper;
+  char keeper[5];  // the name of its socket
   _Atomic int spinners;
   int cpus;
   struct task tasks[TASKS];
@@ -146,13 +148,14 @@ struct self {
   siginfo_t signal;
   sigset_t mask;
   jmp_buf *volatile fault;  // where a bad address given by the program ends up
-  uint32_t high_bit;        // the 32nd signal, which exists only in masks
+  uint32_t shadow;          // signals that count as blocked but are not, see signal.c
   int spin_skip, spin_fails;
   char *altstack;
   int err;
 };
 extern __thread struct self self __attribute__((tls_model("initial-exec")));
 extern int this_task;
+extern uint32_t my_uid, my_gid;
 
 void enter(void);
 void leave(void);
@@ -187,6 +190,11 @@ mach_port_t right_out(int task, struct port *p, int type);
 void right_drop(struct port *p, int type);
 struct msg *port_peek(struct port *p, struct port **from);
 void task_release(int task);
+void names_forget(int task);
+mach_port_t task_self_name(void);
+void watch_remove(struct watch **at);
+void watches_poke(void);  // tells the queues in self.poke; lock may be held
+void unlink_thr(struct thr *t);
 int task_new(int pid, struct port *bootstrap);
 int port_send_kind(int disposition);
 
@@ -197,6 +205,7 @@ void msg_destroy(struct msg *m);
 
 // ---- Everything else ----
 
+int status_mac(int s);
 int err_mac(int linux_errno);
 long ret(long r);  // -1 from Linux: sets the program's errno
 #define FAIL(e) return (self.err = (e), -1)
@@ -204,13 +213,17 @@ int sig_mac(int linux_sig);
 int sig_linux(int mac_sig);
 void signals_init(void);
 void signals_thread(void);
-void signal_watch(int sig, int evfd, bool on);
+void signals_thread_end(void);
+void signal_pass(int linux_sig, siginfo_t *info, void *ucontext);
+void signal_watch(int mac_sig, int eventfd, bool on);
 extern _Atomic uint32_t signal_count[33];
 void events_forked(void);
 void events_closing(int fd);
 void raw_init(void);
-struct frame;
+extern bool raw_active;
 void threads_init(void);
 void threads_forked(void);
 
 EXPORT kern_return_t gw_vm_allocate(task_t, vm_address_t *, vm_size_t, int);
+EXPORT kern_return_t gw_vm_deallocate(task_t, vm_address_t, vm_size_t);
+EXPORT mach_port_t gw_thread_self(void);

@@ -42,7 +42,6 @@ static void notice(struct port *to, int id, uint32_t value, struct port *carried
 static struct port *request_take(struct entry *e) {
   struct request *r = e->request;
   if (!r) return 0;
-  for (struct request **q = &r->notify; 0;) (void)q;
   struct request **q = &e->port->requests;
   while (*q && *q != r) q = &(*q)->next;
   if (*q) *q = r->next;
@@ -113,8 +112,9 @@ static struct link *link_find(struct port *port, struct port *set) {
 
 static void watch_all(struct port *p) {
   for (struct watch *w = p->watches; w; w = w->next)
-    if (!w->poked && self.npoke < 8) {
+    if (!w->poked) {
       w->poked = true;
+      if (self.npoke == 8) watches_poke();
       self.poke[self.npoke++] = *w;
     }
 }
@@ -123,6 +123,7 @@ static void port_kill(struct port *p) {
     struct port *n = p->destroyed;
     p->destroyed = 0;
     p->task = -1;
+    p->refs++;
     notice(n, MACH_NOTIFY_PORT_DESTROYED, 0, p);
     return;
   }
@@ -381,9 +382,9 @@ typedef union {
 static uint32_t desc_size(const desc_t *d) {
   return d->port.type == MACH_MSG_PORT_DESCRIPTOR ? sizeof(mach_msg_port_descriptor_t) : sizeof(mach_msg_ool_descriptor_t);
 }
-#define EACH_DESC(d, b, n) \
-  desc_t *d = (void *)((char *)(b) + 4); \
-  for (uint32_t i = 0; i < (n); i++, d = (void *)((char *)d + desc_size(d)))
+#define EACH_DESC(d, b, n)                                    \
+  for (uint32_t i_ = 0, n_ = (n); n_; n_ = 0)                 \
+    for (desc_t *d = (void *)((char *)(b) + 4); i_ < n_; i_++, d = (void *)((char *)d + desc_size(d)))
 #define COUNT(b) (((const mach_msg_body_t *)(b))->msgh_descriptor_count)
 
 // While a message is in a queue, a descriptor holds an arena pointer in place of the
@@ -551,8 +552,8 @@ mach_msg_return_t msg_send(uint32_t bits, uint32_t size, mach_port_t remote, mac
       break;
     }
     wait_prepare(&dest->senders, dest);
-    unlock();
     enter();
+    unlock();
     uint32_t w = wait_word(deadline, false);
     lock();
     wait_finish();
@@ -571,8 +572,8 @@ mach_msg_return_t msg_send(uint32_t bits, uint32_t size, mach_port_t remote, mac
   if (!r) {
     m->size = size;
     m->id = id;
-    m->uid = geteuid_cached();
-    m->gid = getegid_cached();
+    m->uid = my_uid;
+    m->gid = my_gid;
     m->pid = (uint32_t)ARENA->tasks[this_task].pid;
     kern_return_t k = right_in(this_task, remote, rd, &m->dest);
     m->dest_type = (uint8_t)port_send_kind(rd);
@@ -733,7 +734,12 @@ mach_msg_return_t msg_receive(void *to, int option, uint32_t room, mach_port_t n
 #define FIND_RECEIVE(e, name) \
   FIND(e, name);              \
   if (!(e->rights & RECEIVE)) return unlock(), KERN_INVALID_RIGHT
-#define DONE(r) return unlock(), (r)
+#define DONE(r)              \
+  do {                       \
+    kern_return_t done_ = (r); \
+    unlock();                \
+    return done_;            \
+  } while (0)
 
 EXPORT mach_msg_return_t gw_mach_msg(mach_msg_header_t *h, mach_msg_option_t option, mach_msg_size_t send, mach_msg_size_t room,
                                      mach_port_t from, mach_msg_timeout_t ms, mach_port_t notify) {
@@ -1200,6 +1206,12 @@ int task_new(int pid, struct port *bootstrap) {
   }
   return i;
 }
+void watch_remove(struct watch **at) {
+  struct watch *w = *at;
+  *at = w->next;
+  port_unref(w->port);
+  block_free(w);
+}
 // Everything a dead process had: its threads leave their queues, its rights are given up.
 void task_release(int task) {
   struct task *t = &ARENA->tasks[task];
@@ -1214,7 +1226,15 @@ void task_release(int task) {
   for (int pass = 0; pass < 2; pass++)
     for (uint32_t i = 1; i <= t->used; i++) {
       struct entry *e = &ARENA->names[task][i];
-      if (!e->rights || (pass == 0 && !(e->rights & (RECEIVE | SET)))) continue;
+      if (!e->rights) continue;
+      if (pass == 0 && REAL(e->port)) {
+        for (struct watch **w = &e->port->watches; *w;) {
+          if ((*w)->task == task) watch_remove(w);
+          else w = &(*w)->next;
+        }
+        if (e->port->kind == K_SEMAPHORE && e->port->task == task && !e->port->dead) port_kill(e->port);
+      }
+      if (pass == 0 && !(e->rights & (RECEIVE | SET))) continue;
       struct port *p = e->port, *n = 0;
       uint8_t rights = e->rights;
       if (p) {
@@ -1239,9 +1259,8 @@ void task_release(int task) {
   if (t->self) port_kill(t->self);
   if (t->self) port_unref(t->self);
   names_forget(task);
-  uint32_t zero = 0;
   t->pid = 0;
-  t->used = t->free = zero;
+  t->used = t->free = 0;
   t->self = t->bootstrap = 0;
   memset(t->hash, 0, sizeof t->hash);
   t->alive = 0;
