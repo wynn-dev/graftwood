@@ -231,7 +231,11 @@ impl Slice {
                 CODE_SIGNATURE if size == 16 => {
                     let start = le32(&data, at + 8)? as usize;
                     let range = start..start.saturating_add(le32(&data, at + 12)? as usize);
-                    if signature.is_some() || range.end != data.len() || range.is_empty() || !start.is_multiple_of(16) {
+                    if signature.is_some()
+                        || range.end != data.len()
+                        || range.is_empty()
+                        || !start.is_multiple_of(16)
+                    {
                         return Err(broken("where its signature is"));
                     }
                     signature = Some((at, range));

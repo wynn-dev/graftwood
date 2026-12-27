@@ -108,7 +108,7 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
     if let Some((unused, _)) = signer.nested.pop_first() {
         return Err(Error::input(format!("--nested-entitlements: no program at {}", unused.display())));
     }
-    report.step("check the result", || verify::check(&copy, &[]))?;
+    report.step("check the result", || verify::check(&copy, None))?;
     report.step("put in place", || {
         let old = work.path().join("old");
         fs::rename(&path, &old)
@@ -124,7 +124,10 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
     report.fact("identifier", top.identifier);
     report.fact(
         "cdhashes",
-        top.cdhashes.iter().map(|(cpu, hash)| json!({"cpu": cpu, "cdhash": hash.last().map(|h| hex(h))})).collect::<Vec<_>>(),
+        top.cdhashes
+            .iter()
+            .map(|(cpu, hash)| json!({"cpu": cpu, "cdhash": hash.last().map(|h| hex(h))}))
+            .collect::<Vec<_>>(),
     );
     let who = identity.as_ref().map_or("ad hoc".to_string(), |i| cert::name(&i.chain[0]));
     report.fact("signer", who);
@@ -335,7 +338,8 @@ impl Signer<'_> {
         let mut cdhashes = Vec::new();
         for slice in &file.slices {
             let kept = kept_entitlements(slice)?;
-            let (data, hash) = self.slice(slice, &identifier, entitlements.or(kept.as_ref()), context, digests)?;
+            let (data, hash) =
+                self.slice(slice, &identifier, entitlements.or(kept.as_ref()), context, digests)?;
             slices.push((slice.cpu, slice.subcpu, data));
             cdhashes.push((slice.cpu_name(), hash));
         }
@@ -375,8 +379,12 @@ impl Signer<'_> {
         let directory = |digest: Digest, code: &[u8]| {
             let mut special = vec![vec![0; digest.of(b"").len()]; 7];
             let mut put = |slot: u32, data: &[u8]| special[slot as usize - 1] = digest.of(data);
-            if let Some(data) = info_plist { put(blob::SLOT_INFO_PLIST, data) }
-            if let Some(data) = context.seal { put(blob::SLOT_RESOURCES, data) }
+            if let Some(data) = info_plist {
+                put(blob::SLOT_INFO_PLIST, data)
+            }
+            if let Some(data) = context.seal {
+                put(blob::SLOT_RESOURCES, data)
+            }
             parts.iter().for_each(|(slot, data)| put(*slot, data));
             let used = special.iter().rposition(|hash| hash.iter().any(|b| *b != 0)).map_or(0, |i| i + 1);
             special.truncate(used);

@@ -20,14 +20,14 @@ use crate::ticket::{self, Ticket};
 pub struct Options {
     /// The app, framework or command-line tool
     pub path: PathBuf,
-    /// Accept tickets under this root certificate too. For stand-in servers in tests
-    #[arg(long, value_name = "FILE")]
+    /// Accept tickets under this root certificate too, for tests with a stand-in
+    #[arg(long, env = "GW_TICKET_ROOT", value_name = "FILE", hide = true)]
     pub ticket_root: Option<PathBuf>,
 }
 
 pub fn run(options: &Options, report: &mut Report) -> Result<String> {
     let roots = ticket::extra_roots(options.ticket_root.as_deref())?;
-    let checked = report.step("check", || check(&options.path, &roots))?;
+    let checked = report.step("check", || check(&options.path, Some(&roots)))?;
     report.fact("path", options.path.display().to_string());
     for (key, value) in checked.facts() {
         report.fact(key, value);
@@ -39,6 +39,8 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
 pub struct Checked {
     pub identifier: String,
     pub slices: Vec<CheckedSlice>,
+    /// Not a library.
+    pub is_program: bool,
     pub designated: Expr,
     pub entitlements: Option<Vec<u8>>,
     pub ticket: Option<Ticket>,
@@ -104,7 +106,8 @@ impl Checked {
     }
 }
 
-pub fn check(path: &Path, ticket_roots: &[X509]) -> Result<Checked> {
+/// Checks a tool or bundle and all code in it. Without `ticket_roots` a ticket is left out.
+pub fn check(path: &Path, ticket_roots: Option<&[X509]>) -> Result<Checked> {
     let kind = path.symlink_metadata().map_err(|e| Error::input(format!("{}: {e}", path.display())))?;
     if !kind.is_dir() {
         return check_program(path, None, None).map_err(|e| e.at(path.display()));
@@ -167,8 +170,8 @@ pub fn check(path: &Path, ticket_roots: &[X509]) -> Result<Checked> {
         }
     }
     let ticket_file = bundle.ticket_file();
-    if ticket_file.symlink_metadata().is_ok() {
-        let ticket = Ticket::parse(&read(&ticket_file)?, ticket_roots).and_then(|ticket| {
+    if let Some(roots) = ticket_roots.filter(|_| ticket_file.symlink_metadata().is_ok()) {
+        let ticket = Ticket::parse(&read(&ticket_file)?, roots).and_then(|ticket| {
             ticket.check_covers(&checked)?;
             Ok(ticket)
         });
@@ -196,10 +199,19 @@ fn check_program(path: &Path, info_plist: Option<&[u8]>, seal: Option<&[u8]>) ->
     slices.sort_by_key(|s| !s.cpu.starts_with("arm64"));
     let (identifier, entitlements) = first.expect("at least one slice");
     let designated = designated.unwrap_or_else(|| {
-        let hashes = slices.iter().flat_map(|s| s.cdhashes.iter().rev()).map(|hash| Expr::CdHash(hash.clone()));
+        let hashes =
+            slices.iter().flat_map(|s| s.cdhashes.iter().rev()).map(|hash| Expr::CdHash(hash.clone()));
         hashes.reduce(Expr::or).expect("at least one slice")
     });
-    Ok(Checked { identifier, slices, designated, entitlements, ticket: None, nested: Vec::new() })
+    Ok(Checked {
+        identifier,
+        slices,
+        is_program: file.is_executable(),
+        designated,
+        entitlements,
+        ticket: None,
+        nested: Vec::new(),
+    })
 }
 
 fn is_apple_issued(slice: &CheckedSlice) -> Result<bool> {

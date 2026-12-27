@@ -96,19 +96,24 @@ mod tests {
         )
     }
 
+    /// The expected bytes are what Apple's codesign wrote for the same entitlements.
     #[test]
     fn matches_the_form_codesign_writes() {
         let e = parse(
-            "<dict><key>b</key><array><string>x</string></array><key>a.int</key><integer>300</integer>\
-             <key>get-task-allow</key><true/><key>c</key><dict><key>k</key><false/></dict></dict>",
+            "<dict><key>com.apple.security.get-task-allow</key><true/>\
+             <key>b.array</key><array><string>x</string><string>y</string></array>\
+             <key>a.int</key><integer>300</integer>\
+             <key>c.dict</key><dict><key>z</key><false/><key>k</key><string>v</string></dict>\
+             <key>com.apple.security.cs.allow-jit</key><true/></dict>",
         )
         .unwrap();
-        let hex = "703e020101b039300b0c05612e696e740202012c30080c016230030c01783\
-                   00b0c0163b006300406";
-        let written = crate::requirement::hex(&e.der);
-        assert!(written.starts_with(&hex[..56]), "{written}");
-        assert!(written.ends_with("30130c0e6765742d7461736b2d616c6c6f770101ff"), "{written}");
-        assert_eq!(e.program_flags(), 0x10);
+        let apple = "708190020101b0818a300b0c05612e696e740202012c30110c07622e617272617930060c01780c0179\
+                     301a0c06632e64696374b01030060c016b0c017630060c017a01010030240c1f636f6d2e6170706c65\
+                     2e73656375726974792e63732e616c6c6f772d6a69740101ff30260c21636f6d2e6170706c652e7365\
+                     6375726974792e6765742d7461736b2d616c6c6f770101ff";
+        assert_eq!(crate::requirement::hex(&e.der), apple);
+        assert_eq!(e.program_flags(), 0);
+        assert_eq!(parse("<dict><key>get-task-allow</key><true/></dict>").unwrap().program_flags(), 0x10);
     }
 
     #[test]
