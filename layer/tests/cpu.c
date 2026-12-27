@@ -1,7 +1,7 @@
 // arm64 only. What a handler learns about the processor, and what it may change.
 #include "t.h"
 
-extern char bad_load[], good_end[], trap_here[], bad_word[];
+extern char bad_load[], good_end[], trap_here[], bad_word[], below[];
 __asm__(".text\n.balign 4\n"
 #if defined(__APPLE__)
 #define L "_"
@@ -11,7 +11,9 @@ __asm__(".text\n.balign 4\n"
         L "bad_load: ldr w0, [x0]\n ret\n"
         L "good_end: mov w0, #55\n ret\n"
         L "trap_here: brk #1\n mov w0, #66\n ret\n"
-        L "bad_word: .long 0\n mov w0, #77\n ret\n");
+        L "bad_word: .long 0\n mov w0, #77\n ret\n"
+        L "below: str x0, [sp, #-8]\n str x0, [sp, #-128]\n brk #1\n"
+        "ldr x1, [sp, #-8]\n ldr x2, [sp, #-128]\n sub x1, x1, x0\n sub x2, x2, x0\n orr x0, x1, x2\n ret\n");
 
 static uint64_t at, lr, x0, x7, v3, far_;
 static siginfo_t info;
@@ -64,5 +66,8 @@ int main(void) {
   V(info.si_code);
   V(at == (uint64_t)(uintptr_t)bad_word);
   V((uint64_t)(uintptr_t)info.si_addr == at);
+
+  SECTION("the 128 bytes below the stack pointer");
+  V(call(below, 1234567));
   return 0;
 }

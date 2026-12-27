@@ -33,5 +33,14 @@ SYS(-10, self, &addr, 32768, VM_FLAGS_ANYWHERE) -> 0x0
 addr && addr % 16384 == 0 = 1
 SYS(-12, self, addr, 32768) -> 0x0
 
+== a signal while a call waits
+SYS(SYS_read, pipes[0], c, 4) -> 4 carry 1
+rings = 1
+SYS(SYS_read, pipes[0], c, 4) -> 1 carry 0
+SYS(SYS_read, pipes[0], c, 4) -> 1 carry 0
+rings = 2
+msg2(&m, MACH_RCV_MSG, 0, 0, 0, 0, p, sizeof m, 0) -> 0x10004005
+rings = 3
+
 == a call nobody knows
 SYS(9999) -> 78 carry 1

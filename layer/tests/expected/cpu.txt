@@ -21,3 +21,6 @@ info.si_signo = 4
 info.si_code = 2
 at == (uint64_t)(uintptr_t)bad_word = 1
 (uint64_t)(uintptr_t)info.si_addr == at = 1
+
+== the 128 bytes below the stack pointer
+call(below, 1234567) = 0

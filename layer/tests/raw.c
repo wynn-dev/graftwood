@@ -4,6 +4,7 @@
 #include "t.h"
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 
 // Values in registers a system call must not touch.
 static int registers_survive(void) {
@@ -21,6 +22,23 @@ static int registers_survive(void) {
       :
       : "x0", "x1", "x9", "x10", "x15", "x16", "x17", "x19", "x20", "x28", "d0", "d8", "d31", "cc", "memory");
   return bad == 0;
+}
+
+static int pipes[2];
+static volatile int rings;
+static void ring(int s) {
+  (void)s;
+  rings++;
+  SYS(SYS_write, pipes[1], "!", 1);  // from inside another call of the same thread
+}
+static void ring_in_50ms(int flags) {
+  struct sigaction a;
+  struct itimerval t = {{0, 0}, {0, 50000}};
+  memset(&a, 0, sizeof a);
+  a.sa_handler = ring;
+  a.sa_flags = flags;
+  sigaction(SIGALRM, &a, 0);
+  setitimer(ITIMER_REAL, &t, 0);
 }
 
 int main(void) {
@@ -72,6 +90,21 @@ int main(void) {
   TRAP(SYS(-10, self, &addr, 32768, VM_FLAGS_ANYWHERE));
   V(addr && addr % 16384 == 0);
   TRAP(SYS(-12, self, addr, 32768));
+
+  SECTION("a signal while a call waits");
+  char c[4];
+  pipe(pipes);
+  ring_in_50ms(0);
+  R(SYS(SYS_read, pipes[0], c, 4));
+  V(rings);
+  R(SYS(SYS_read, pipes[0], c, 4));
+  ring_in_50ms(SA_RESTART);
+  R(SYS(SYS_read, pipes[0], c, 4));
+  V(rings);
+  p = new_port();
+  ring_in_50ms(SA_RESTART);
+  TRAP(msg2(&m, MACH_RCV_MSG, 0, 0, 0, 0, p, sizeof m, 0));
+  V(rings);
 
   SECTION("a call nobody knows");
   signal(SIGSYS, SIG_IGN);

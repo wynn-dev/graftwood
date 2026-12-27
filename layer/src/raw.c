@@ -63,7 +63,7 @@ _Static_assert(sizeof(struct regs) == 688 && offsetof(struct regs, q) == 176, "r
 static mach_msg_return_t msg2(const uint64_t *x) {  // the header's fields come in registers, two in each
   void *data = (void *)x[0];
   uint64_t deadline = (uint32_t)x[7] ? now_ns() + (uint32_t)x[7] * 1000000ull : 0;
-  int option = (int)x[1];
+  int option = (int)x[1] | MACH_SEND_INTERRUPT | MACH_RCV_INTERRUPT;  // trying again is the library's business
   if (option & MACH_SEND_MSG) {
     if (x[2] >> 32 < sizeof(mach_msg_header_t)) return MACH_SEND_MSG_TOO_SMALL;
     mach_msg_return_t r = msg_send((uint32_t)x[2], (uint32_t)(x[2] >> 32), (mach_port_t)x[3], (mach_port_t)(x[3] >> 32),

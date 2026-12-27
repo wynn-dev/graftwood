@@ -3,10 +3,10 @@ task_set_special_port(me, TASK_BOOTSTRAP_PORT, server) -> 0x0
 == a child starts with its own names
 recv_small(server, &m, MACH_RCV_TIMEOUT, 0) != 0 = 1
 send_small(up, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, getpid(), 0, 0) -> 0x0
-recv_small(server, &m, 0, 0) -> 0x0
-m.v == pid = 1
 waitpid(pid, &st, 0) == pid = 1
 child: exited 1 code 0 signal 0
+recv_small(server, &m, 0, 0) -> 0x0
+m.v == pid = 1
 
 == a thousand calls
 bad = 0

@@ -92,9 +92,9 @@ int main(void) {
 
   SECTION("a child starts with its own names");
   pid_t pid = child(c_names);
+  reap(pid);  // first, for it prints as well
   KR(recv_small(server, &m, 0, 0));
   V(m.v == pid);
-  reap(pid);
 
   SECTION("a thousand calls");
   pid = child(c_rpc);
