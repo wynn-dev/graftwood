@@ -1,0 +1,25 @@
+name: gw
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt -p gw --check
+      - run: cargo clippy -p gw --all-targets --locked -- -D warnings
+      - run: cargo test -p gw --locked
+      - run: shellcheck -S warning crates/gw/*.sh crates/gw/tests/mac/*.sh

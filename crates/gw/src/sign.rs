@@ -49,10 +49,10 @@ pub struct Options {
     #[arg(long)]
     pub identifier: Option<String>,
     /// Timestamp server
-    #[arg(long, value_name = "URL", default_value = TIMESTAMP_URL)]
+    #[arg(long, env = "GW_TIMESTAMP_URL", value_name = "URL", default_value = TIMESTAMP_URL)]
     pub timestamp_url: String,
     /// Leave out the timestamp that a signature with a certificate gets
-    #[arg(long, conflicts_with = "timestamp_url")]
+    #[arg(long)]
     pub no_timestamp: bool,
 }
 

@@ -80,10 +80,11 @@ impl Ticket {
         let roots: Vec<X509> =
             X509::stack_from_pem(ROOT)?.into_iter().chain(extra_roots.iter().cloned()).collect();
         pool.extend(roots.iter().cloned());
-        let chain = cert::chain(&leaf, &pool)?;
+        let stranger = || Error::new("invalid-ticket", "the notarization ticket isn't from Apple");
+        let chain = cert::chain(&leaf, &pool).map_err(|_| stranger())?;
         let root = chain.last().expect("never empty").to_der()?;
         if !roots.iter().any(|r| r.to_der().is_ok_and(|r| r == root)) || cert::name(&leaf) != TICKET_SIGNER {
-            return Err(Error::new("invalid-ticket", "the notarization ticket isn't from Apple"));
+            return Err(stranger());
         }
         cert::check_chain(&chain, &*openssl::asn1::Asn1Time::from_unix(time.unix_timestamp())?)?;
         Ok(Ticket { time, cdhashes: entries.chunks(21).map(|entry| entry[1..].to_vec()).collect() })

@@ -3,6 +3,7 @@ name = "gw"
 description = "Sign, notarize, staple and verify Mac apps from Linux"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

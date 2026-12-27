@@ -12,6 +12,10 @@ use crate::cert;
 use crate::error::{Error, Result, read};
 use crate::requirement::Expr;
 
+/// Apple's public certificates above every Developer ID certificate, from
+/// https://www.apple.com/certificateauthority/. Exported .p12 files often lack them.
+const APPLE_CHAIN: &[u8] = include_bytes!("apple-developer-id.pem");
+
 pub struct Identity {
     pub key: PKey<Private>,
     /// Leaf first, root last.
@@ -44,8 +48,9 @@ impl Identity {
         }
         let mut pool: Vec<X509> = parsed.ca.into_iter().flatten().collect();
         pool.extend(extra.iter().cloned());
+        pool.extend(X509::stack_from_pem(APPLE_CHAIN)?);
         let chain = cert::chain(&leaf, &pool).map_err(|mut e| {
-            e.message += "; add it with --chain (Apple's are on https://www.apple.com/certificateauthority/)";
+            e.message += "; add it with --chain";
             e
         })?;
         cert::check_chain(&chain, Asn1Time::days_from_now(0)?.as_ref())?;
@@ -84,5 +89,21 @@ impl Identity {
         }
         let slot = if self.chain.len() == 1 { 0 } else { -1 };
         Ok(id.and(Expr::CertHash(slot, cert::sha1(self.chain.last().unwrap())?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apples_chain_leads_to_apples_root() {
+        let apple = X509::stack_from_pem(APPLE_CHAIN).unwrap();
+        for authority in &apple[..2] {
+            let chain = cert::chain(authority, &apple).unwrap();
+            assert_eq!(chain.len(), 2);
+            assert!(cert::is_apple_root(&chain[1]).unwrap());
+            assert!(cert::extension(authority, cert::DEVELOPER_ID_CA).unwrap().is_some());
+        }
     }
 }

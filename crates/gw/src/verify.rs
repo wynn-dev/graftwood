@@ -225,7 +225,10 @@ fn check_slice(slice: &Slice, info_plist: Option<&[u8]>, seal: Option<&[u8]>) ->
     let parts = blob::entries(signature, blob::SIGNATURE_MAGIC)?;
     let info_plist = info_plist.or(slice.info_plist());
     let mut directories: Vec<(Digest, Vec<u8>, CodeDirectory)> = Vec::new();
-    for (slot, _, data) in &parts {
+    for (slot, magic, data) in &parts {
+        if *slot == blob::SLOT_CMS && *magic != blob::CMS_MAGIC {
+            return Err(Error::signature("broken signature data"));
+        }
         if *slot == blob::SLOT_DIRECTORY || (0x1000..0x1005).contains(slot) {
             let directory = CodeDirectory::parse(data)?;
             directories.push((directory.digest, data.to_vec(), directory));

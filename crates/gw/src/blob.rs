@@ -90,7 +90,7 @@ pub fn entries(data: &[u8], magic: u32) -> Result<Vec<(u32, u32, &[u8])>> {
     for i in 0..count {
         let (slot, at) = (be32(data, 12 + 8 * i)?, be32(data, 16 + 8 * i)? as usize);
         let len = be32(data, at + 4)? as usize;
-        // Parts follow each other, so nothing can hide between or under them.
+        // Parts follow each other, in the order of their slots, and never share bytes.
         if at < next || len < 8 || out.last().is_some_and(|(last, ..)| *last >= slot) {
             return Err(broken());
         }
