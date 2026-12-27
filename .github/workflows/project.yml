@@ -1,0 +1,28 @@
+name: Project reader
+on:
+  push:
+    paths: ['crates/gw-project/**', '.github/workflows/project.yml', 'Cargo.toml', 'Cargo.lock']
+  pull_request:
+    paths: ['crates/gw-project/**', '.github/workflows/project.yml', 'Cargo.toml', 'Cargo.lock']
+permissions:
+  contents: read
+
+jobs:
+  project:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: crates/gw-project
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo fmt -p gw-project --check
+      - run: cargo clippy -p gw-project --all-targets -- -D warnings
+      - run: cargo test -p gw-project --all-targets
+      - name: Compare pinned projects with Xcode 27.3
+        run: |
+          export GW_FIXTURES="$(mktemp -d)"
+          bash tests/fetch.sh
+          cargo test -p gw-project --test pinned -- --ignored --nocapture
