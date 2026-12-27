@@ -89,7 +89,10 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
     let name = path.file_name().expect("it has a parent");
     let work = tempfile::Builder::new().prefix(".gw-").tempdir_in(parent);
     let work = work.map_err(|e| Error::input(format!("{}: {e}", parent.display())))?;
-    let copy = work.path().join(name);
+    // Beside the place for the original, which may have any name.
+    let new = work.path().join("new");
+    fs::create_dir(&new).map_err(|e| Error::input(format!("{}: {e}", new.display())))?;
+    let copy = new.join(name);
     report.step("copy", || clone_tree(&path, &copy))?;
     signer.root = copy.clone();
     let top = report.step("sign", || {
@@ -100,7 +103,7 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
         };
         // Messages should name the file the caller knows, not the copy.
         let known = |e: Error| Error {
-            message: e.message.replace(&*work.path().to_string_lossy(), &parent.to_string_lossy()),
+            message: e.message.replace(&*new.to_string_lossy(), &parent.to_string_lossy()),
             ..e
         };
         signed.map_err(known)
@@ -294,9 +297,11 @@ impl Signer<'_> {
                 requirement: signed.requirement.to_string(),
             })
         })?;
-        let for_old_macos =
-            MachO::parse(&read(&bundle.program)?).map_err(|e| e.at(bundle.program.display()))?;
-        let for_old_macos = needs_sha1(&for_old_macos);
+        let program = MachO::parse(&read(&bundle.program)?).map_err(|e| e.at(bundle.program.display()))?;
+        if program.is_executable() {
+            bundle.check_can_run()?;
+        }
+        let for_old_macos = needs_sha1(&program);
         let seal = seal::write(&first, &all, for_old_macos);
         let folder = bundle.contents.join("_CodeSignature");
         if folder.symlink_metadata().is_ok() {

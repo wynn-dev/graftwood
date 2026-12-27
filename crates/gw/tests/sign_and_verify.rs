@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::servers::Server;
@@ -25,8 +26,9 @@ fn ad_hoc_tools() {
         run(&mut gw(&["sign", text(&tool)])).ok();
         let checked = verify(&tool);
         assert!(checked.ok()["identifier"].as_str().unwrap().starts_with(&format!("{name}-")));
-        assert_eq!(checked.json["trust"], "ad hoc");
-        assert_eq!(checked.json["cdhashes"].as_array().unwrap().len(), cpus);
+        let parts = checked.json["architectures"].as_array().unwrap();
+        assert_eq!(parts.len(), cpus);
+        assert!(parts.iter().all(|part| part["trust"] == "ad hoc"));
 
         // Signing again gives the same file, and the old signature isn't wrapped in a new one.
         let before = fs::read(&tool).unwrap();
@@ -81,9 +83,11 @@ fn certificates_timestamps_entitlements_and_runtime() {
         let checked = verify(&tool);
         let checked = checked.ok();
         assert_eq!(checked["identifier"], "org.example.tool");
-        assert_eq!(checked["signers"], json!(["Test Signer", "Test Root"]));
-        assert_eq!((&checked["runtime"], &checked["entitlements"]), (&json!(true), &json!(true)));
-        assert!(checked["timestamp"].is_string());
+        for part in checked["architectures"].as_array().unwrap() {
+            assert_eq!(part["signers"], json!(["Test Signer", "Test Root"]));
+            assert_eq!((&part["runtime"], &part["entitlements"]), (&json!(true), &json!(true)));
+            assert!(part["timestamp"].is_string());
+        }
     }
 }
 
@@ -108,10 +112,17 @@ fn bad_certificates_change_nothing() {
     run(&mut sign(&other.file)).failed(1, "certificate");
     let alone = signer(folder.path(), Use::Code, false, false);
     run(&mut sign(&alone.file)).failed(1, "incomplete-chain");
+    let password = folder.path().join("password");
+    // Cut off by a NUL. `run` sees to it that the password isn't shown, `bytes` that its numbers aren't.
+    put(&password, format!("{PASSWORD}\0"));
+    let mut command = sign(&good.file);
+    command.args(["--password-file", text(&password)]);
+    run(&mut command).failed(1, "certificate-password");
+    let bytes = PASSWORD.as_bytes()[..4].iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+    assert!(!String::from_utf8_lossy(&command.output().unwrap().stderr).contains(&bytes));
     assert_eq!(fs::read(&tool).unwrap(), before);
 
     // The missing root as a file, and the password from a file.
-    let password = folder.path().join("password");
     put(&password, format!("{PASSWORD}\n"));
     let mut command = sign(&alone.file);
     command.env_remove("GW_CERTIFICATE_PASSWORD");
@@ -192,6 +203,7 @@ fn apps_with_nested_code() {
         fs::write(library, data).unwrap();
     });
     refused(&|app| fs::write(app.parent().unwrap().join("beside"), "x").unwrap());
+    refused(&|app| put(&app.parent().unwrap().join("Versions/beside"), "x"));
     // Another valid program in the place of a nested one.
     let message = refused(&|app| {
         let helper = app.join("Helpers/helper");
@@ -201,6 +213,59 @@ fn apps_with_nested_code() {
         run(&mut gw(&["sign", text(&helper)])).ok();
     });
     assert!(message.contains("helper: replaced after the app was signed"), "{message}");
+}
+
+#[test]
+fn each_part_of_a_universal_helper_is_checked() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = app(folder.path());
+    let helper = app.join("Contents/Helpers/helper");
+    put_program(&helper, universal());
+    run(&mut gw(&["sign", text(&app)])).ok();
+    let checked = verify(&helper);
+    let identifier = checked.ok()["identifier"].as_str().unwrap();
+    let good = split(&fs::read(&helper).unwrap());
+    fs::write(&helper, join(&good)).unwrap();
+    verify(&app).ok();
+    for (i, mut other) in [old_thin(), thin()].into_iter().enumerate() {
+        other[0x2000] ^= 1;
+        let file = folder.path().join("other");
+        put_program(&file, other);
+        run(&mut gw(&["sign", text(&file), "--identifier", identifier])).ok();
+        let mut parts = good.clone();
+        parts[i] = fs::read(&file).unwrap();
+        fs::write(&helper, join(&parts)).unwrap();
+        verify(&helper).ok();
+        let failed = verify(&app);
+        assert!(failed.failed(1, CHANGED).contains("helper: replaced after the app was signed"));
+    }
+}
+
+#[test]
+fn an_app_that_cannot_start_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = app(folder.path());
+    let program = app.join("Contents/MacOS/Test");
+    let mode = |mode| fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o644);
+    let failed = run(&mut gw(&["sign", text(&app)]));
+    let message = failed.failed(1, "invalid-input");
+    assert!(message.contains(&format!("{}: not executable", text(&program))), "{message}");
+    mode(0o755);
+    run(&mut gw(&["sign", text(&app)])).ok();
+    mode(0o644);
+    verify(&app).failed(1, "invalid-input");
+}
+
+#[test]
+fn a_tool_may_have_any_name() {
+    let folder = tempfile::tempdir().unwrap();
+    for name in ["old", "new"] {
+        let tool = folder.path().join(name);
+        put_program(&tool, thin());
+        run(&mut gw(&["sign", text(&tool)])).ok();
+        verify(&tool).ok();
+    }
 }
 
 #[test]
@@ -223,8 +288,8 @@ fn entitlements_reach_the_program_they_are_for() {
     put(&file, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>a.b</key><true/></dict></plist>");
     let nested = format!("Contents/Helpers/helper={}", text(&file));
     run(&mut gw(&["sign", text(&app), "--nested-entitlements", &nested])).ok();
-    assert_eq!(verify(&app).ok()["entitlements"], false);
-    assert_eq!(verify(&app.join("Contents/Helpers/helper")).ok()["entitlements"], true);
+    assert_eq!(verify(&app).ok()["architectures"][0]["entitlements"], false);
+    assert_eq!(verify(&app.join("Contents/Helpers/helper")).ok()["architectures"][0]["entitlements"], true);
 
     let nowhere = format!("Contents/Helpers/none={}", text(&file));
     run(&mut gw(&["sign", text(&app), "--nested-entitlements", &nowhere])).failed(1, "invalid-input");

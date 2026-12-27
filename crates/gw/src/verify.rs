@@ -39,10 +39,7 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
 pub struct Checked {
     pub identifier: String,
     pub slices: Vec<CheckedSlice>,
-    /// Not a library.
-    pub is_program: bool,
     pub designated: Expr,
-    pub entitlements: Option<Vec<u8>>,
     pub ticket: Option<Ticket>,
     /// All code inside, checked too.
     pub nested: Vec<(PathBuf, Checked)>,
@@ -55,15 +52,18 @@ pub struct CheckedSlice {
     pub flags: u32,
     pub team: Option<String>,
     pub cms: Option<cms::Signature>,
+    /// Not a library.
+    pub is_program: bool,
+    pub entitlements: Option<Vec<u8>>,
 }
 
-impl Checked {
+impl CheckedSlice {
     pub fn is_ad_hoc(&self) -> bool {
-        self.slices[0].cms.is_none()
+        self.cms.is_none()
     }
 
     fn chain(&self) -> &[X509] {
-        self.slices[0].cms.as_ref().map_or(&[], |s| &s.chain)
+        self.cms.as_ref().map_or(&[], |s| &s.chain)
     }
 
     /// Who vouches for the signer: only Apple's root counts on other people's Macs.
@@ -78,23 +78,29 @@ impl Checked {
         }
     }
 
-    fn facts(&self) -> Vec<(&'static str, Value)> {
-        let first = &self.slices[0];
+    fn facts(&self) -> Value {
         let time = |t: Option<time::OffsetDateTime>| t.map(cms::show_time);
-        let cms = first.cms.as_ref();
+        let cms = self.cms.as_ref();
+        json!({
+            "cpu": self.cpu,
+            "cdhash": hex(&self.cdhashes[0]),
+            "trust": self.trust(),
+            "signers": self.chain().iter().map(|c| cert::name(c)).collect::<Vec<_>>(),
+            "team": self.team,
+            "runtime": self.flags & blob::FLAG_RUNTIME != 0,
+            "entitlements": self.entitlements.is_some(),
+            "timestamp": time(cms.and_then(|c| c.timestamp.as_ref()).map(|t| t.time)),
+            "claimed_signing_time": time(cms.and_then(|c| c.claimed_time)),
+        })
+    }
+}
+
+impl Checked {
+    /// Each part for a CPU type has a signature of its own, so each is reported by itself.
+    fn facts(&self) -> Vec<(&'static str, Value)> {
         vec![
             ("identifier", self.identifier.clone().into()),
-            ("trust", self.trust().into()),
-            ("signers", self.chain().iter().map(|c| cert::name(c)).collect::<Vec<_>>().into()),
-            ("team", first.team.clone().into()),
-            (
-                "cdhashes",
-                self.slices.iter().map(|s| json!({"cpu": s.cpu, "cdhash": hex(&s.cdhashes[0])})).collect(),
-            ),
-            ("runtime", (first.flags & blob::FLAG_RUNTIME != 0).into()),
-            ("entitlements", self.entitlements.is_some().into()),
-            ("timestamp", time(cms.and_then(|c| c.timestamp.as_ref()).map(|t| t.time)).into()),
-            ("claimed_signing_time", time(cms.and_then(|c| c.claimed_time)).into()),
+            ("architectures", self.slices.iter().map(CheckedSlice::facts).collect()),
             ("requirement", self.designated.to_string().into()),
             ("nested_parts", self.count().into()),
             ("notarization_ticket", self.ticket.as_ref().map(|t| cms::show_time(t.time)).into()),
@@ -122,6 +128,9 @@ pub fn check(path: &Path, ticket_roots: Option<&[X509]>) -> Result<Checked> {
     let info_plist = read(&bundle.info_plist)?;
     let program = check_program(&bundle.program, Some(&info_plist), Some(&seal));
     let mut checked = program.map_err(|e| e.at(path.display()))?;
+    if checked.slices.iter().any(|s| s.is_program) {
+        bundle.check_can_run()?;
+    }
 
     let sealed = seal::read(&seal).map_err(|e| e.at(path.display()))?;
     let mut nested = Vec::new();
@@ -137,7 +146,7 @@ pub fn check(path: &Path, ticket_roots: Option<&[X509]>) -> Result<Checked> {
         for slice in &code.slices {
             let signed = Signed {
                 identifier: &code.identifier,
-                cdhashes: &code.slices.iter().flat_map(|s| s.cdhashes.clone()).collect::<Vec<_>>(),
+                cdhashes: &slice.cdhashes,
                 chain: slice.cms.as_ref().map_or(&[], |s| &s.chain),
                 apple_issued: is_apple_issued(slice)?,
             };
@@ -184,41 +193,33 @@ pub fn check(path: &Path, ticket_roots: Option<&[X509]>) -> Result<Checked> {
 fn check_program(path: &Path, info_plist: Option<&[u8]>, seal: Option<&[u8]>) -> Result<Checked> {
     let file = MachO::parse(&read(path)?)?;
     let mut slices = Vec::new();
-    let mut first: Option<(String, Option<Vec<u8>>)> = None;
+    let mut first: Option<String> = None;
     let mut designated = None;
     for slice in &file.slices {
-        let (checked, identifier, own, entitlements) = check_slice(slice, info_plist, seal)
+        let (checked, identifier, own) = check_slice(slice, info_plist, seal)
             .map_err(|e| if file.universal { e.at(slice.cpu_name()) } else { e })?;
-        if first.as_ref().is_some_and(|(id, _)| *id != identifier) {
+        if first.as_ref().is_some_and(|id| *id != identifier) {
             return Err(Error::signature("its parts for different CPU types have different identifiers"));
         }
-        first.get_or_insert((identifier, entitlements));
+        first.get_or_insert(identifier);
         designated = designated.or(own);
         slices.push(checked);
     }
     slices.sort_by_key(|s| !s.cpu.starts_with("arm64"));
-    let (identifier, entitlements) = first.expect("at least one slice");
+    let identifier = first.expect("at least one slice");
     let designated = designated.unwrap_or_else(|| {
         let hashes =
             slices.iter().flat_map(|s| s.cdhashes.iter().rev()).map(|hash| Expr::CdHash(hash.clone()));
         hashes.reduce(Expr::or).expect("at least one slice")
     });
-    Ok(Checked {
-        identifier,
-        slices,
-        is_program: file.is_executable(),
-        designated,
-        entitlements,
-        ticket: None,
-        nested: Vec::new(),
-    })
+    Ok(Checked { identifier, slices, designated, ticket: None, nested: Vec::new() })
 }
 
 fn is_apple_issued(slice: &CheckedSlice) -> Result<bool> {
     slice.cms.as_ref().and_then(|s| s.chain.last()).map_or(Ok(false), |root| cert::is_apple_root(root))
 }
 
-type SliceFacts = (CheckedSlice, String, Option<Expr>, Option<Vec<u8>>);
+type SliceFacts = (CheckedSlice, String, Option<Expr>);
 
 fn check_slice(slice: &Slice, info_plist: Option<&[u8]>, seal: Option<&[u8]>) -> Result<SliceFacts> {
     let signature = slice.signature().ok_or_else(|| Error::new("not-signed", "it isn't signed"))?;
@@ -287,8 +288,15 @@ fn check_slice(slice: &Slice, info_plist: Option<&[u8]>, seal: Option<&[u8]>) ->
     let own = |wanted: u32| parts.iter().find(|(slot, ..)| *slot == wanted).map(|(.., data)| *data);
     let designated = own(blob::SLOT_REQUIREMENTS).map(requirement::designated).transpose()?.flatten();
     let entitlements = own(blob::SLOT_ENTITLEMENTS).map(|data| data[8..].to_vec());
-    let checked =
-        CheckedSlice { cpu: slice.cpu_name(), cdhashes, flags: main.flags, team: main.team.clone(), cms };
+    let checked = CheckedSlice {
+        cpu: slice.cpu_name(),
+        cdhashes,
+        flags: main.flags,
+        team: main.team.clone(),
+        cms,
+        is_program: slice.is_executable(),
+        entitlements,
+    };
     if let Some(requirement) = &designated {
         let signed = Signed {
             identifier: &main.identifier,
@@ -308,5 +316,5 @@ fn check_slice(slice: &Slice, info_plist: Option<&[u8]>, seal: Option<&[u8]>) ->
     {
         return Err(Error::signature("its timestamp isn't Apple's"));
     }
-    Ok((checked, main.identifier, designated, entitlements))
+    Ok((checked, main.identifier, designated))
 }

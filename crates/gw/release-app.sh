@@ -23,8 +23,9 @@ fail() {
 }
 
 [ $# -eq 2 ] || fail "want two arguments: the app and a new folder for the results"
-app=${1%/} out=$2 gw=${GW:-gw}
-[ -d "$app" ] || fail "$app is no app"
+[ -d "$1" ] || fail "$1 is no app"
+# Behind a link, the app itself: a copied link would lead the signing to the original.
+app=$(realpath -- "$1") out=$2 gw=${GW:-gw}
 [ ! -e "$out" ] || fail "$out exists already; name a new folder"
 for name in GW_CERTIFICATE GW_NOTARY_KEY GW_NOTARY_KEY_ID GW_NOTARY_ISSUER_ID; do
   [ -n "${!name:-}" ] || fail "the variable $name is missing"

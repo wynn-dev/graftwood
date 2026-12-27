@@ -28,6 +28,10 @@ impl Identity {
     pub fn load(file: &Path, password: &str, extra: &[X509]) -> Result<Identity> {
         let bytes = read(file)?;
         let place = file.display();
+        // The OpenSSL crate would panic over it, and print the password in doing so.
+        if password.contains('\0') {
+            return Err(Error::new("certificate-password", "the certificate's password has a NUL character"));
+        }
         let p12 = Pkcs12::from_der(&bytes)
             .map_err(|_| Error::input(format!("{place}: not a certificate file (.p12 or .pfx)")))?;
         // Keychain Access still writes files with ciphers that OpenSSL 3 keeps in its "legacy" part.

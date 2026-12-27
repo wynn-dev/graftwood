@@ -5,6 +5,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use common::servers::{SUBMISSION, Server};
 use common::*;
@@ -82,6 +83,23 @@ fn a_timeout_can_be_picked_up_again() {
 }
 
 #[test]
+fn a_slow_answer_doesnt_outlast_the_timeout() {
+    let server = Server::start();
+    server.change(|s| s.delay = Duration::from_secs(3));
+    let ask = |timeout| run(&mut command(&server, &["notarize", "--id", SUBMISSION, "--timeout", timeout]));
+    let started = Instant::now();
+    let done = ask("100ms");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(done.failed(3, "timeout").contains(SUBMISSION));
+    assert_eq!(done.json["error"]["id"], SUBMISSION);
+    server.change(|s| s.delay = Duration::ZERO);
+    ask("1m").ok();
+    // Nor does a service that only fails.
+    server.change(|s| s.failures = vec![("/submissions", 500); 5]);
+    ask("100ms").failed(3, "timeout");
+}
+
+#[test]
 fn failures_of_the_service_and_the_key() {
     let server = Server::start();
     let (folder, app) = signed(&server);
@@ -123,6 +141,24 @@ fn what_apple_would_refuse_is_never_sent() {
     refused(&["--runtime", "--certificate", certificate, "--no-timestamp"], "no timestamp");
     refused(&["--certificate", certificate], "hardened runtime");
     refused(&["--runtime", "--certificate", certificate, "--entitlements", text(&entitlements)], "debugging");
+
+    // Only one part of a universal tool has the debugging entitlement, and not the file's first.
+    let tool = folder.path().join("tool");
+    let parts = [(old_thin(), &[][..]), (thin(), &["--entitlements", text(&entitlements)])];
+    let parts = parts.map(|(data, more)| {
+        put_program(&tool, data);
+        let arguments =
+            ["sign", text(&tool), "--identifier", "tool", "--runtime", "--certificate", certificate];
+        run(command(&server, &arguments).args(more)).ok();
+        fs::read(&tool).unwrap()
+    });
+    fs::write(&tool, join(&parts)).unwrap();
+    let checked = run(&mut command(&server, &["verify", text(&tool)]));
+    let parts = checked.ok()["architectures"].as_array().unwrap();
+    let shown = parts.iter().map(|p| (p["cpu"].as_str().unwrap(), p["entitlements"].as_bool().unwrap()));
+    assert_eq!(shown.collect::<Vec<_>>(), [("arm64", true), ("x86_64", false)]);
+    let failed = run(&mut notarize(&server, &tool));
+    assert!(failed.failed(1, "not-ready").contains("arm64: it has the debugging entitlement"));
     assert!(!server.seen()[before..].iter().any(|s| s.contains("notary")));
 
     // Without the stand-in's address only a Developer ID will do. This fails before anything is sent.
@@ -190,12 +226,15 @@ fn the_release_script() {
     let app = std::env::var_os("GW_TEST_APP").map_or_else(|| app(folder.path()), PathBuf::from);
     let before = snapshot(&app);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/release-app.sh");
+    // Named by a link, which must not lead back to the original.
+    let link = folder.path().join("Current.app");
+    std::os::unix::fs::symlink(&app, &link).unwrap();
     let release = |out: &Path| {
         let mut command = Command::new("bash");
         for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("GW_")) {
             command.env_remove(name);
         }
-        command.args([Path::new(script), &app, out]).envs(server.settings());
+        command.args([Path::new(script), &link, out]).envs(server.settings());
         command.env("GW", env!("CARGO_BIN_EXE_gw")).env("GW_CERTIFICATE", &signer.file);
         command.env("GW_CERTIFICATE_PASSWORD", PASSWORD);
         let done = command.output().unwrap();

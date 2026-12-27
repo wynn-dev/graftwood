@@ -9,7 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
@@ -34,6 +34,8 @@ pub struct Script {
     pub states: Vec<&'static str>,
     /// Failures to answer with before anything else, by path: status codes.
     pub failures: Vec<(&'static str, u16)>,
+    /// How long an answer about a submission's state takes.
+    pub delay: Duration,
     /// How often "no ticket yet" comes first. None: there is never one.
     pub ticket_after: Option<u32>,
     /// The code every ticket names. Uploaded apps join it.
@@ -92,6 +94,10 @@ impl Server {
             for stream in listener.incoming() {
                 let Some(request) = stream.as_ref().ok().and_then(read) else { continue };
                 let (status, body) = answer(&request, &shared, &keys, &place, &base);
+                if request.path.ends_with(SUBMISSION) {
+                    let delay = shared.lock().unwrap().delay;
+                    std::thread::sleep(delay);
+                }
                 let head = format!(
                     "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
@@ -138,7 +144,7 @@ impl Server {
 /// The hashes that name a signed app or tool, one per CPU type.
 fn codes(path: &Path) -> Vec<Vec<u8>> {
     let checked = run(&mut gw(&["verify", text(path)]));
-    let list = checked.ok()["cdhashes"].as_array().unwrap();
+    let list = checked.ok()["architectures"].as_array().unwrap();
     let bytes =
         |hex: &str| (0..40).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
     list.iter().map(|c| bytes(c["cdhash"].as_str().unwrap())).collect()

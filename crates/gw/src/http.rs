@@ -32,8 +32,9 @@ impl Client {
         Client(config.into())
     }
 
-    pub fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Answer> {
-        let mut request = self.0.get(url);
+    /// `limit` bounds this request, whatever the client's own limit is.
+    pub fn get(&self, url: &str, headers: &[(&str, &str)], limit: Duration) -> Result<Answer> {
+        let mut request = self.0.get(url).config().timeout_global(Some(limit)).build();
         for (name, value) in headers {
             request = request.header(*name, *value);
         }

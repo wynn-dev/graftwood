@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use plist::Value;
@@ -100,9 +101,19 @@ impl Bundle {
         }
         for path in entries {
             let link = framework && path.is_symlink() && path.exists();
-            if !link && path != self.contents && path != versions {
+            if !link && path != self.contents && !(framework && path == versions) {
                 return Err(Error::signature(format!("{}: nothing may be beside Contents", path.display())));
             }
+        }
+        Ok(())
+    }
+
+    /// macOS can't start an app whose program lost its execute permission, as some archives cause.
+    pub fn check_can_run(&self) -> Result<()> {
+        let mode = self.program.metadata().map_err(io(&self.program))?.mode();
+        if mode & 0o111 == 0 {
+            let program = self.program.display();
+            return Err(Error::input(format!("{program}: not executable (chmod +x); the app can't start")));
         }
         Ok(())
     }

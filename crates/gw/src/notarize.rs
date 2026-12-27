@@ -31,6 +31,7 @@ const SERVICE: &str = "https://appstoreconnect.apple.com/notary/v2";
 /// Where Apple's bucket is. Another region in the server's answer is followed.
 const REGION: &str = "us-west-2";
 const ATTEMPTS: u32 = 5;
+const REQUEST_LIMIT: Duration = Duration::from_secs(60);
 
 /// The key ID and issuer ID come from the variables GW_NOTARY_KEY_ID and GW_NOTARY_ISSUER_ID.
 #[derive(clap::Args)]
@@ -142,20 +143,24 @@ pub fn run(options: &Options, report: &mut Report) -> Result<String> {
 
 /// Finds what Apple would refuse after minutes of waiting.
 fn fit_for_notarization(code: &Checked, strangers: bool) -> Result<()> {
-    let refuse = |why: &str| Err(Error::new("not-ready", format!("{why}, so Apple would refuse it")));
-    if code.trust() != "Developer ID" && !(strangers && !code.is_ad_hoc()) {
-        return refuse("it isn't signed with a Developer ID certificate");
-    }
-    if code.slices.iter().any(|s| s.cms.as_ref().is_none_or(|c| c.timestamp.is_none())) {
-        return refuse("its signature has no timestamp");
-    }
-    if code.is_program && code.slices.iter().any(|s| s.flags & blob::FLAG_RUNTIME == 0) {
-        return refuse("it is signed without the hardened runtime (gw sign --runtime)");
-    }
-    if let Some(entitlements) = &code.entitlements
-        && Entitlements::parse(entitlements)?.is_on("com.apple.security.get-task-allow")
-    {
-        return refuse("it has the debugging entitlement com.apple.security.get-task-allow");
+    for slice in &code.slices {
+        let refuse = |why: &str| {
+            Err(Error::new("not-ready", format!("{}: {why}, so Apple would refuse it", slice.cpu)))
+        };
+        if slice.trust() != "Developer ID" && !(strangers && !slice.is_ad_hoc()) {
+            return refuse("it isn't signed with a Developer ID certificate");
+        }
+        if slice.cms.as_ref().is_none_or(|c| c.timestamp.is_none()) {
+            return refuse("its signature has no timestamp");
+        }
+        if slice.is_program && slice.flags & blob::FLAG_RUNTIME == 0 {
+            return refuse("it is signed without the hardened runtime (gw sign --runtime)");
+        }
+        if let Some(entitlements) = &slice.entitlements
+            && Entitlements::parse(entitlements)?.is_on("com.apple.security.get-task-allow")
+        {
+            return refuse("it has the debugging entitlement com.apple.security.get-task-allow");
+        }
     }
     code.nested
         .iter()
@@ -244,7 +249,7 @@ impl<'a> Service<'a> {
         };
         Ok(Service {
             options,
-            client: Client::new(Duration::from_secs(60)),
+            client: Client::new(REQUEST_LIMIT),
             key,
             key_id: variable("GW_NOTARY_KEY_ID")?,
             issuer: variable("GW_NOTARY_ISSUER_ID")?,
@@ -275,16 +280,18 @@ impl<'a> Service<'a> {
                 Ok(answer) => answer.status == 429 || answer.status >= 500,
                 Err(e) => e.code == "network",
             };
-            let over = until.map_or(attempt >= ATTEMPTS, |until| Instant::now() >= until);
-            if !passing || over {
+            if !passing || until.is_none() && attempt >= ATTEMPTS {
                 return answer;
             }
-            let asked = answer.ok().and_then(|a| a.retry_after).map(|s| Duration::from_secs(s.min(300)));
+            let asked = answer.as_ref().ok().and_then(|a| a.retry_after);
+            let asked = asked.map(|s| Duration::from_secs(s.min(300)));
             let growing = Duration::from_secs(1 << attempt.min(5)).min(self.options.poll_interval);
             let pause = asked.unwrap_or(growing);
-            std::thread::sleep(
-                until.map_or(pause, |until| pause.min(until.saturating_duration_since(Instant::now()))),
-            );
+            let left = until.map(time_left);
+            std::thread::sleep(left.map_or(pause, |left| pause.min(left)));
+            if left.is_some_and(|left| pause >= left) {
+                return answer;
+            }
         }
         unreachable!("the loop only ends by returning")
     }
@@ -296,7 +303,10 @@ impl<'a> Service<'a> {
             let headers = [("authorization", authorization.as_str()), ("content-type", "application/json")];
             match body {
                 Some(body) => self.client.post(&url, &headers, body.to_string().as_bytes()),
-                None => self.client.get(&url, &headers[..1]),
+                None => {
+                    let limit = until.map_or(REQUEST_LIMIT, |until| time_left(until).min(REQUEST_LIMIT));
+                    self.client.get(&url, &headers[..1], limit)
+                }
             }
         })?;
         let value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
@@ -381,32 +391,40 @@ impl<'a> Service<'a> {
     /// Asks until the submission is decided. The answer is Apple's word for it.
     fn wait(&self, id: &str, options: &Options) -> Result<String> {
         let until = Instant::now() + options.timeout;
-        loop {
-            let answer = self.call(&format!("/submissions/{id}"), None, Some(until))?;
+        let mut why = "Apple hasn't decided yet".to_string();
+        while !time_left(until).is_zero() {
+            let answer = match self.call(&format!("/submissions/{id}"), None, Some(until)) {
+                // Its last request was cut off, or there is no time to try again.
+                Err(e) if e.code == "network" && time_left(until).is_zero() => {
+                    why = format!("No answer in time ({e})");
+                    break;
+                }
+                answer => answer?,
+            };
             match answer["data"]["attributes"]["status"].as_str() {
                 Some("In Progress") => {}
                 Some(status @ ("Accepted" | "Invalid" | "Rejected")) => return Ok(status.into()),
                 _ => return Err(Error::network("the notary service answered with an unknown state")),
             }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                let message = format!("Apple hasn't decided yet. Go on waiting with: gw notarize --id {id}");
-                return Err(Error::new("timeout", message));
-            }
-            std::thread::sleep(options.poll_interval.min(left));
+            std::thread::sleep(options.poll_interval.min(time_left(until)));
         }
+        Err(Error::new("timeout", format!("{why}. Go on waiting with: gw notarize --id {id}")))
     }
 
     fn log(&self, id: &str) -> Result<Vec<u8>> {
         let answer = self.call(&format!("/submissions/{id}/logs"), None, None)?;
         let url = answer["data"]["attributes"]["developerLogUrl"].as_str();
         let url = url.ok_or_else(|| Error::network("the notary service didn't say where its log is"))?;
-        let log = self.retry(None, || self.client.get(url, &[]))?;
+        let log = self.retry(None, || self.client.get(url, &[], REQUEST_LIMIT))?;
         match log.status {
             200 => Ok(log.body),
             status => Err(Error::network(format!("Apple's log can't be read: status {status}"))),
         }
     }
+}
+
+fn time_left(until: Instant) -> Duration {
+    until.saturating_duration_since(Instant::now())
 }
 
 /// What Apple says about a failed request, from its documented list of errors.

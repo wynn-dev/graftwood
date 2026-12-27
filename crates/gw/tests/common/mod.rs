@@ -63,18 +63,32 @@ pub fn thin() -> Vec<u8> {
 
 /// One program for two CPU types. The older one is from a time when macOS wanted SHA-1 too.
 pub fn universal() -> Vec<u8> {
-    let parts = [(X86_64, macho(X86_64, EXECUTABLE, 0xa_0900)), (ARM64, macho(ARM64, EXECUTABLE, 0xb_0000))];
+    join(&[old_thin(), thin()])
+}
+
+pub fn old_thin() -> Vec<u8> {
+    macho(X86_64, EXECUTABLE, 0xa_0900)
+}
+
+/// Puts an x86-64 program and an arm64 one into one file, as they are.
+pub fn join(parts: &[Vec<u8>; 2]) -> Vec<u8> {
+    let starts = [0x4000, 0x4000 + parts[0].len().next_multiple_of(0x4000)];
     let mut out = [0xcafe_babe, 2].map(u32::to_be_bytes).concat();
-    for (i, (cpu, data)) in parts.iter().enumerate() {
-        let subcpu = if *cpu == X86_64 { 3 } else { 0 };
-        let start = 0x4000 + i as u32 * 0x8000;
-        out.extend([*cpu, subcpu, start, data.len() as u32, 14].map(u32::to_be_bytes).concat());
+    for (i, (cpu, subcpu)) in [(X86_64, 3), (ARM64, 0)].into_iter().enumerate() {
+        let (start, size) = (starts[i] as u32, parts[i].len() as u32);
+        out.extend([cpu, subcpu, start, size, 14].map(u32::to_be_bytes).concat());
     }
-    for (i, (_, data)) in parts.iter().enumerate() {
-        out.resize(0x4000 + i * 0x8000, 0);
+    for (start, data) in starts.into_iter().zip(parts) {
+        out.resize(start, 0);
         out.extend(data);
     }
     out
+}
+
+/// The two programs in a file that `join` or `gw sign` made.
+pub fn split(data: &[u8]) -> [Vec<u8>; 2] {
+    let number = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    [8, 28].map(|entry| data[number(entry + 8)..][..number(entry + 12)].to_vec())
 }
 
 pub fn library() -> Vec<u8> {
