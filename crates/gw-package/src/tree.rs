@@ -41,9 +41,7 @@ pub struct FileTree {
 impl FileTree {
     /// Create an empty tree.
     pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
+        Self { entries: Vec::new() }
     }
 
     /// Collect a filesystem path (directory or single file) into a deterministic `FileTree`.
@@ -59,15 +57,10 @@ impl FileTree {
         if include_root_name {
             let root_name = root
                 .file_name()
-                .ok_or_else(|| {
-                    PackageError::unsupported(format!("path {} has no basename", root.display()))
-                })?
+                .ok_or_else(|| PackageError::unsupported(format!("path {} has no basename", root.display())))?
                 .to_str()
                 .ok_or_else(|| {
-                    PackageError::unsupported(format!(
-                        "non-UTF-8 path component in {}",
-                        root.display()
-                    ))
+                    PackageError::unsupported(format!("non-UTF-8 path component in {}", root.display()))
                 })?
                 .to_string();
             validate_component(&root_name)?;
@@ -114,9 +107,7 @@ impl FileTree {
             cloned.path = new_path.clone();
             map.insert(new_path, cloned);
         }
-        let tree = Self {
-            entries: map.into_values().collect(),
-        };
+        let tree = Self { entries: map.into_values().collect() };
         tree.validate()?;
         Ok(tree)
     }
@@ -128,25 +119,16 @@ impl FileTree {
             validate_relative_path(&entry.path)?;
             let is_dir = matches!(entry.kind, EntryKind::Directory);
             if kinds.insert(entry.path.as_str(), is_dir).is_some() {
-                return Err(PackageError::unsupported(format!(
-                    "duplicate path in tree: {}",
-                    entry.path
-                )));
+                return Err(PackageError::unsupported(format!("duplicate path in tree: {}", entry.path)));
             }
             if let EntryKind::Symlink(target) = &entry.kind
                 && (target.is_empty() || target.contains('\0'))
             {
-                return Err(PackageError::unsupported(format!(
-                    "invalid symlink target for {}",
-                    entry.path
-                )));
+                return Err(PackageError::unsupported(format!("invalid symlink target for {}", entry.path)));
             }
             for name in entry.xattrs.keys() {
                 if name.is_empty() || name.contains('\0') {
-                    return Err(PackageError::unsupported(format!(
-                        "invalid xattr name on {}",
-                        entry.path
-                    )));
+                    return Err(PackageError::unsupported(format!("invalid xattr name on {}", entry.path)));
                 }
             }
         }
@@ -197,10 +179,7 @@ impl FileTree {
                         }
                         // Unlink existing file or symlink so we never follow a symlink target.
                         fs::remove_file(&target_path).map_err(|e| {
-                            PackageError::io(
-                                format!("remove existing {}", target_path.display()),
-                                e,
-                            )
+                            PackageError::io(format!("remove existing {}", target_path.display()), e)
                         })?;
                     }
                     let mut file = OpenOptions::new()
@@ -208,19 +187,14 @@ impl FileTree {
                         .create_new(true)
                         .mode(0o600)
                         .open(&target_path)
-                        .map_err(|e| {
-                            PackageError::io(format!("create file {}", target_path.display()), e)
-                        })?;
-                    file.write_all(data).map_err(|e| {
-                        PackageError::io(format!("write file {}", target_path.display()), e)
-                    })?;
+                        .map_err(|e| PackageError::io(format!("create file {}", target_path.display()), e))?;
+                    file.write_all(data)
+                        .map_err(|e| PackageError::io(format!("write file {}", target_path.display()), e))?;
                     // Apply xattrs while the file is still writable (mode 0600),
                     // then restore the entry's final POSIX permission bits.
                     apply_xattrs(&target_path, &entry.xattrs, false)?;
-                    file.set_permissions(fs::Permissions::from_mode(u32::from(
-                        entry.mode & 0o7777,
-                    )))
-                    .map_err(|e| PackageError::io(format!("chmod {}", target_path.display()), e))?;
+                    file.set_permissions(fs::Permissions::from_mode(u32::from(entry.mode & 0o7777)))
+                        .map_err(|e| PackageError::io(format!("chmod {}", target_path.display()), e))?;
                 }
                 EntryKind::Symlink(link_target) => {
                     let (parent_rel, _) = split_parent_name(&entry.path);
@@ -233,15 +207,11 @@ impl FileTree {
                             )));
                         }
                         fs::remove_file(&target_path).map_err(|e| {
-                            PackageError::io(
-                                format!("remove existing {}", target_path.display()),
-                                e,
-                            )
+                            PackageError::io(format!("remove existing {}", target_path.display()), e)
                         })?;
                     }
-                    std::os::unix::fs::symlink(link_target, &target_path).map_err(|e| {
-                        PackageError::io(format!("symlink {}", target_path.display()), e)
-                    })?;
+                    std::os::unix::fs::symlink(link_target, &target_path)
+                        .map_err(|e| PackageError::io(format!("symlink {}", target_path.display()), e))?;
                     if !entry.xattrs.is_empty() {
                         apply_xattrs(&target_path, &entry.xattrs, true)?;
                     }
@@ -261,11 +231,8 @@ impl FileTree {
                 )));
             }
             apply_xattrs(&target_path, &entry.xattrs, false)?;
-            fs::set_permissions(
-                &target_path,
-                fs::Permissions::from_mode(u32::from(entry.mode & 0o7777)),
-            )
-            .map_err(|e| PackageError::io(format!("chmod {}", target_path.display()), e))?;
+            fs::set_permissions(&target_path, fs::Permissions::from_mode(u32::from(entry.mode & 0o7777)))
+                .map_err(|e| PackageError::io(format!("chmod {}", target_path.display()), e))?;
         }
         Ok(())
     }
@@ -280,9 +247,7 @@ fn ensure_dest_real_dir(dest: &Path) -> Result<PathBuf> {
         clean.push(comp);
     }
     if clean.as_os_str().is_empty() {
-        return Err(PackageError::unsupported(
-            "destination path must not be empty",
-        ));
+        return Err(PackageError::unsupported("destination path must not be empty"));
     }
 
     // For relative destinations, verify every prefix component is a real directory
@@ -305,9 +270,8 @@ fn ensure_dest_real_dir(dest: &Path) -> Result<PathBuf> {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&cur).map_err(|e| {
-                        PackageError::io(format!("create dir {}", cur.display()), e)
-                    })?;
+                    fs::create_dir(&cur)
+                        .map_err(|e| PackageError::io(format!("create dir {}", cur.display()), e))?;
                 }
                 Err(e) => {
                     return Err(PackageError::io(format!("stat {}", cur.display()), e));
@@ -391,24 +355,19 @@ fn ensure_real_dir(dest: &Path, rel_dir: &str) -> Result<()> {
 
 fn collect_children(dir: &Path, prefix: &str, entries: &mut Vec<TreeEntry>) -> Result<()> {
     let mut children = Vec::new();
-    for item in
-        fs::read_dir(dir).map_err(|e| PackageError::io(format!("read_dir {}", dir.display()), e))?
-    {
+    for item in fs::read_dir(dir).map_err(|e| PackageError::io(format!("read_dir {}", dir.display()), e))? {
         let item = item.map_err(|e| PackageError::io(format!("read_dir {}", dir.display()), e))?;
-        let name = item.file_name().into_string().map_err(|_| {
-            PackageError::unsupported(format!("non-UTF-8 entry in {}", dir.display()))
-        })?;
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| PackageError::unsupported(format!("non-UTF-8 entry in {}", dir.display())))?;
         validate_component(&name)?;
         children.push((name, item.path()));
     }
     children.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
 
     for (name, path) in children {
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
+        let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| PackageError::io(format!("stat {}", path.display()), e))?;
         collect_entry(&path, &rel, &meta, entries)?;
@@ -446,28 +405,15 @@ fn collect_entry(
         });
     } else if ft.is_dir() {
         let xattrs = read_xattrs(fs_path, false)?;
-        entries.push(TreeEntry {
-            path: rel_path.to_string(),
-            mode,
-            kind: EntryKind::Directory,
-            xattrs,
-        });
+        entries.push(TreeEntry { path: rel_path.to_string(), mode, kind: EntryKind::Directory, xattrs });
         collect_children(fs_path, rel_path, entries)?;
     } else if ft.is_file() {
-        let data = fs::read(fs_path)
-            .map_err(|e| PackageError::io(format!("read {}", fs_path.display()), e))?;
+        let data =
+            fs::read(fs_path).map_err(|e| PackageError::io(format!("read {}", fs_path.display()), e))?;
         let xattrs = read_xattrs(fs_path, false)?;
-        entries.push(TreeEntry {
-            path: rel_path.to_string(),
-            mode,
-            kind: EntryKind::File(data),
-            xattrs,
-        });
+        entries.push(TreeEntry { path: rel_path.to_string(), mode, kind: EntryKind::File(data), xattrs });
     } else {
-        return Err(PackageError::unsupported(format!(
-            "unknown file type at {}",
-            fs_path.display()
-        )));
+        return Err(PackageError::unsupported(format!("unknown file type at {}", fs_path.display())));
     }
     Ok(())
 }
@@ -488,17 +434,14 @@ fn read_xattrs(path: &Path, is_symlink: bool) -> Result<BTreeMap<String, Vec<u8>
             return Ok(map);
         }
         Err(e) => {
-            return Err(PackageError::io(
-                format!("list xattrs on {}", path.display()),
-                e,
-            ));
+            return Err(PackageError::io(format!("list xattrs on {}", path.display()), e));
         }
     };
 
     for raw_name in list {
-        let name = raw_name.into_string().map_err(|_| {
-            PackageError::unsupported(format!("non-UTF-8 xattr name on {}", path.display()))
-        })?;
+        let name = raw_name
+            .into_string()
+            .map_err(|_| PackageError::unsupported(format!("non-UTF-8 xattr name on {}", path.display())))?;
         // Skip OS-internal Linux security/ACL attributes that are not user/Apple metadata.
         if is_os_internal_xattr(&name) {
             continue;
@@ -522,10 +465,7 @@ fn apply_xattrs(path: &Path, xattrs: &BTreeMap<String, Vec<u8>>, is_symlink: boo
                     path.display()
                 )));
             }
-            return Err(PackageError::io(
-                format!("set xattr '{name}' on {}", path.display()),
-                e,
-            ));
+            return Err(PackageError::io(format!("set xattr '{name}' on {}", path.display()), e));
         }
     }
     Ok(())
@@ -545,9 +485,7 @@ fn is_xattr_unsupported_errno(errno: i32) -> bool {
 /// Validate a single path component (no slashes, NUL, `.` or `..`).
 pub fn validate_component(comp: &str) -> Result<()> {
     if comp.is_empty() || comp == "." || comp == ".." || comp.contains('/') || comp.contains('\0') {
-        return Err(PackageError::unsupported(format!(
-            "invalid path component: {comp:?}"
-        )));
+        return Err(PackageError::unsupported(format!("invalid path component: {comp:?}")));
     }
     Ok(())
 }
@@ -555,22 +493,18 @@ pub fn validate_component(comp: &str) -> Result<()> {
 /// Validate a normalized relative path (`a/b/c`).
 pub fn validate_relative_path(path: &str) -> Result<()> {
     if path.is_empty() || path.starts_with('/') || path.ends_with('/') || path.contains('\0') {
-        return Err(PackageError::unsupported(format!(
-            "invalid relative path: {path:?}"
-        )));
+        return Err(PackageError::unsupported(format!("invalid relative path: {path:?}")));
     }
     for comp in Path::new(path).components() {
         match comp {
             Component::Normal(s) => {
-                let s = s.to_str().ok_or_else(|| {
-                    PackageError::unsupported(format!("non-UTF-8 path: {path:?}"))
-                })?;
+                let s = s
+                    .to_str()
+                    .ok_or_else(|| PackageError::unsupported(format!("non-UTF-8 path: {path:?}")))?;
                 validate_component(s)?;
             }
             _ => {
-                return Err(PackageError::unsupported(format!(
-                    "disallowed path component in {path:?}"
-                )));
+                return Err(PackageError::unsupported(format!("disallowed path component in {path:?}")));
             }
         }
     }

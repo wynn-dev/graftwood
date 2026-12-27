@@ -129,9 +129,7 @@ pub fn build_hfsplus_image(
 ) -> Result<Vec<u8>> {
     tree.validate()?;
     if volume_name.is_empty() || volume_name.contains('/') || volume_name.contains(':') {
-        return Err(PackageError::unsupported(format!(
-            "invalid HFS+ volume name: {volume_name:?}"
-        )));
+        return Err(PackageError::unsupported(format!("invalid HFS+ volume name: {volume_name:?}")));
     }
     let vol_name_u16 = encode_hfs_name(volume_name)?;
     let hfs_time = unix_to_hfs_time(timestamp);
@@ -150,9 +148,8 @@ pub fn build_hfsplus_image(
 
     for entry in &tree.entries {
         let cnid = next_cnid;
-        next_cnid = next_cnid
-            .checked_add(1)
-            .ok_or_else(|| PackageError::unsupported("HFS+ CNID overflow"))?;
+        next_cnid =
+            next_cnid.checked_add(1).ok_or_else(|| PackageError::unsupported("HFS+ CNID overflow"))?;
         path_to_cnid.insert(entry.path.clone(), cnid);
         match entry.kind {
             EntryKind::Directory => {
@@ -292,11 +289,8 @@ pub fn build_hfsplus_image(
     )?;
     let catalog_blocks = (sample_catalog.len() / HFS_BLOCK_SIZE) as u32;
 
-    let sample_attrs = if has_any_attrs {
-        build_attributes_btree(&prepared, &node_extents, 0)?
-    } else {
-        Vec::new()
-    };
+    let sample_attrs =
+        if has_any_attrs { build_attributes_btree(&prepared, &node_extents, 0)? } else { Vec::new() };
     let attrs_blocks = (sample_attrs.len() / HFS_BLOCK_SIZE) as u32;
 
     // Solve for Allocation File size & totalBlocks (iterates at most twice).
@@ -350,10 +344,7 @@ pub fn build_hfsplus_image(
         &node_extents,
         data_start,
     )?;
-    debug_assert_eq!(
-        catalog_bytes.len(),
-        catalog_blocks as usize * HFS_BLOCK_SIZE
-    );
+    debug_assert_eq!(catalog_bytes.len(), catalog_blocks as usize * HFS_BLOCK_SIZE);
 
     let attrs_bytes = if has_any_attrs {
         build_attributes_btree(&prepared, &node_extents, data_start)?
@@ -405,38 +396,26 @@ pub fn build_hfsplus_image(
         logical_size: alloc_bitmap.len() as u64,
         clump_size: HFS_BLOCK_SIZE as u32,
         total_blocks: alloc_blocks,
-        extent: Extent {
-            start_block: alloc_start,
-            block_count: alloc_blocks,
-        },
+        extent: Extent { start_block: alloc_start, block_count: alloc_blocks },
     };
     let extents_fork = ForkData {
         logical_size: extents_bytes.len() as u64,
         clump_size: HFS_BLOCK_SIZE as u32,
         total_blocks: extents_blocks,
-        extent: Extent {
-            start_block: extents_start,
-            block_count: extents_blocks,
-        },
+        extent: Extent { start_block: extents_start, block_count: extents_blocks },
     };
     let catalog_fork = ForkData {
         logical_size: catalog_bytes.len() as u64,
         clump_size: HFS_BLOCK_SIZE as u32,
         total_blocks: catalog_blocks,
-        extent: Extent {
-            start_block: catalog_start,
-            block_count: catalog_blocks,
-        },
+        extent: Extent { start_block: catalog_start, block_count: catalog_blocks },
     };
     let attrs_fork = if has_any_attrs {
         ForkData {
             logical_size: attrs_bytes.len() as u64,
             clump_size: ATTRIBUTES_NODE_SIZE as u32,
             total_blocks: attrs_blocks,
-            extent: Extent {
-                start_block: attrs_start,
-                block_count: attrs_blocks,
-            },
+            extent: Extent { start_block: attrs_start, block_count: attrs_blocks },
         }
     } else {
         ForkData::default()
@@ -484,18 +463,12 @@ pub fn build_hfsplus_image(
 /// (including directories, files, symlinks, POSIX modes, Unicode names, and extended attributes).
 pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
     if img.len() < HFS_BLOCK_SIZE * 2 {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            "volume image too small",
-        ));
+        return Err(PackageError::invalid_format("HFS+", "volume image too small"));
     }
     let vh = &img[1024..1536];
     let sig = u16::from_be_bytes([vh[0], vh[1]]);
     if sig != HFS_SIGNATURE && sig != 0x4858 {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            format!("bad volume signature 0x{sig:04x}"),
-        ));
+        return Err(PackageError::invalid_format("HFS+", format!("bad volume signature 0x{sig:04x}")));
     }
     let block_size = u32::from_be_bytes(vh[40..44].try_into().unwrap());
     let total_blocks = u32::from_be_bytes(vh[44..48].try_into().unwrap());
@@ -504,10 +477,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
     let folder_count = u32::from_be_bytes(vh[36..40].try_into().unwrap());
 
     if block_size == 0 || !block_size.is_power_of_two() || block_size < 512 {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            format!("invalid block size {block_size}"),
-        ));
+        return Err(PackageError::invalid_format("HFS+", format!("invalid block size {block_size}")));
     }
     let expected_len = (block_size as u64)
         .checked_mul(total_blocks as u64)
@@ -515,10 +485,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
     if expected_len > img.len() as u64 {
         return Err(PackageError::invalid_format(
             "HFS+",
-            format!(
-                "truncated volume: expected {expected_len} bytes, got {}",
-                img.len()
-            ),
+            format!("truncated volume: expected {expected_len} bytes, got {}", img.len()),
         ));
     }
 
@@ -544,33 +511,21 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
         let attr_records = read_btree_leaf_records(&attrs_bytes)?;
         for rec in attr_records {
             if rec.len() < 14 {
-                return Err(PackageError::invalid_format(
-                    "HFS+",
-                    "truncated attribute record",
-                ));
+                return Err(PackageError::invalid_format("HFS+", "truncated attribute record"));
             }
             let key_len = u16::from_be_bytes([rec[0], rec[1]]) as usize;
             if 2 + key_len > rec.len() || key_len < 12 {
-                return Err(PackageError::invalid_format(
-                    "HFS+",
-                    "invalid attribute key length",
-                ));
+                return Err(PackageError::invalid_format("HFS+", "invalid attribute key length"));
             }
             let file_id = u32::from_be_bytes(rec[4..8].try_into().unwrap());
             let attr_name_len = u16::from_be_bytes([rec[12], rec[13]]) as usize;
             if 12 + attr_name_len * 2 > key_len {
-                return Err(PackageError::invalid_format(
-                    "HFS+",
-                    "attribute name exceeds key length",
-                ));
+                return Err(PackageError::invalid_format("HFS+", "attribute name exceeds key length"));
             }
             let attr_name = decode_utf16_be_raw(&rec[14..14 + attr_name_len * 2])?;
             let val_off = 2 + key_len;
             if val_off + 4 > rec.len() {
-                return Err(PackageError::invalid_format(
-                    "HFS+",
-                    "truncated attribute value header",
-                ));
+                return Err(PackageError::invalid_format("HFS+", "truncated attribute value header"));
             }
             let rec_type = u32::from_be_bytes(rec[val_off..val_off + 4].try_into().unwrap());
             let attr_val = match rec_type {
@@ -582,8 +537,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
                         ));
                     }
                     let attr_size =
-                        u32::from_be_bytes(rec[val_off + 12..val_off + 16].try_into().unwrap())
-                            as usize;
+                        u32::from_be_bytes(rec[val_off + 12..val_off + 16].try_into().unwrap()) as usize;
                     if val_off + 16 + attr_size > rec.len() {
                         return Err(PackageError::invalid_format(
                             "HFS+",
@@ -594,10 +548,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
                 }
                 ATTR_FORK_DATA => {
                     if val_off + 88 > rec.len() {
-                        return Err(PackageError::invalid_format(
-                            "HFS+",
-                            "truncated fork attribute record",
-                        ));
+                        return Err(PackageError::invalid_format("HFS+", "truncated fork attribute record"));
                     }
                     let fork = ForkData::decode(&rec[val_off + 8..val_off + 88])?;
                     read_fork_bytes(img, block_size as usize, &fork)?
@@ -608,12 +559,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
                     )));
                 }
             };
-            if xattrs_by_cnid
-                .entry(file_id)
-                .or_default()
-                .insert(attr_name.clone(), attr_val)
-                .is_some()
-            {
+            if xattrs_by_cnid.entry(file_id).or_default().insert(attr_name.clone(), attr_val).is_some() {
                 return Err(PackageError::invalid_format(
                     "HFS+",
                     format!("duplicate extended attribute '{attr_name}' on CNID {file_id}"),
@@ -637,25 +583,16 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
 
     for rec in catalog_records {
         if rec.len() < 10 {
-            return Err(PackageError::invalid_format(
-                "HFS+",
-                "truncated catalog record",
-            ));
+            return Err(PackageError::invalid_format("HFS+", "truncated catalog record"));
         }
         let key_len = u16::from_be_bytes([rec[0], rec[1]]) as usize;
         if key_len < 6 || 2 + key_len + 2 > rec.len() {
-            return Err(PackageError::invalid_format(
-                "HFS+",
-                "invalid catalog key length",
-            ));
+            return Err(PackageError::invalid_format("HFS+", "invalid catalog key length"));
         }
         let parent_id = u32::from_be_bytes(rec[2..6].try_into().unwrap());
         let name_len = u16::from_be_bytes([rec[6], rec[7]]) as usize;
         if 6 + name_len * 2 > key_len {
-            return Err(PackageError::invalid_format(
-                "HFS+",
-                "catalog name exceeds key length",
-            ));
+            return Err(PackageError::invalid_format("HFS+", "catalog name exceeds key length"));
         }
         let name = decode_utf16_be(&rec[8..8 + name_len * 2])?;
         // Normalize back to NFC when reading? Keep exact Unicode string (note: macOS HFS+ stores NFD).
@@ -665,10 +602,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
         match rec_type {
             REC_FOLDER => {
                 if val.len() < 88 {
-                    return Err(PackageError::invalid_format(
-                        "HFS+",
-                        "truncated catalog folder record",
-                    ));
+                    return Err(PackageError::invalid_format("HFS+", "truncated catalog folder record"));
                 }
                 let cnid = u32::from_be_bytes(val[8..12].try_into().unwrap());
                 let file_mode = u16::from_be_bytes([val[42], val[43]]);
@@ -690,10 +624,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
             }
             REC_FILE => {
                 if val.len() < 248 {
-                    return Err(PackageError::invalid_format(
-                        "HFS+",
-                        "truncated catalog file record",
-                    ));
+                    return Err(PackageError::invalid_format("HFS+", "truncated catalog file record"));
                 }
                 let cnid = u32::from_be_bytes(val[8..12].try_into().unwrap());
                 let file_mode = u16::from_be_bytes([val[42], val[43]]);
@@ -704,12 +635,11 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
                 let data_bytes = read_fork_bytes(img, block_size as usize, &data_fork)?;
                 let rsrc_bytes = read_fork_bytes(img, block_size as usize, &rsrc_fork)?;
 
-                let is_symlink = (file_mode & 0o170000) == S_IFLNK
-                    || (&fi[0..4] == b"slnk" && &fi[4..8] == b"rhap");
+                let is_symlink =
+                    (file_mode & 0o170000) == S_IFLNK || (&fi[0..4] == b"slnk" && &fi[4..8] == b"rhap");
                 let kind = if is_symlink {
-                    let target = String::from_utf8(data_bytes).map_err(|_| {
-                        PackageError::invalid_format("HFS+", "non-UTF-8 symlink target")
-                    })?;
+                    let target = String::from_utf8(data_bytes)
+                        .map_err(|_| PackageError::invalid_format("HFS+", "non-UTF-8 symlink target"))?;
                     EntryKind::Symlink(target)
                 } else {
                     EntryKind::File(data_bytes)
@@ -737,8 +667,8 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
         }
     }
 
-    let volume_name = volume_name
-        .ok_or_else(|| PackageError::invalid_format("HFS+", "missing root folder record"))?;
+    let volume_name =
+        volume_name.ok_or_else(|| PackageError::invalid_format("HFS+", "missing root folder record"))?;
 
     // Reconstruct full paths from (parent_id, name).
     let mut parent_of: BTreeMap<u32, (u32, String)> = BTreeMap::new();
@@ -754,10 +684,7 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
         while cur_parent != CNID_ROOT_FOLDER {
             hops += 1;
             if hops > 512 {
-                return Err(PackageError::invalid_format(
-                    "HFS+",
-                    "cycle detected in catalog parent links",
-                ));
+                return Err(PackageError::invalid_format("HFS+", "cycle detected in catalog parent links"));
             }
             let (p, pname) = parent_of.get(&cur_parent).ok_or_else(|| {
                 PackageError::invalid_format("HFS+", format!("dangling parent CNID {cur_parent}"))
@@ -770,36 +697,20 @@ pub fn read_hfsplus_image(img: &[u8]) -> Result<HfsPlusInfo> {
 
         let mut xattrs = xattrs_by_cnid.remove(&item.cnid).unwrap_or_default();
         if item.finder_info.iter().any(|&b| b != 0) {
-            xattrs.insert(
-                "com.apple.FinderInfo".to_string(),
-                item.finder_info.to_vec(),
-            );
+            xattrs.insert("com.apple.FinderInfo".to_string(), item.finder_info.to_vec());
         }
         if !item.resource_fork.is_empty() {
             xattrs.insert("com.apple.ResourceFork".to_string(), item.resource_fork);
         }
 
-        entries.push(TreeEntry {
-            path,
-            mode: item.mode,
-            kind: item.kind,
-            xattrs,
-        });
+        entries.push(TreeEntry { path, mode: item.mode, kind: item.kind, xattrs });
     }
 
     entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     let tree = FileTree { entries };
     tree.validate()?;
 
-    Ok(HfsPlusInfo {
-        volume_name,
-        block_size,
-        total_blocks,
-        free_blocks,
-        file_count,
-        folder_count,
-        tree,
-    })
+    Ok(HfsPlusInfo { volume_name, block_size, total_blocks, free_blocks, file_count, folder_count, tree })
 }
 
 fn read_fork_bytes(img: &[u8], block_size: usize, fork: &ForkData) -> Result<Vec<u8>> {
@@ -823,10 +734,7 @@ fn read_fork_bytes(img: &[u8], block_size: usize, fork: &ForkData) -> Result<Vec
         .checked_add(logical)
         .ok_or_else(|| PackageError::invalid_format("HFS+", "fork end overflow"))?;
     if end > img.len() {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            "fork extends past end of volume",
-        ));
+        return Err(PackageError::invalid_format("HFS+", "fork extends past end of volume"));
     }
     Ok(img[start..end].to_vec())
 }
@@ -975,10 +883,7 @@ fn build_catalog_btree(
                         logical_size: dlen,
                         clump_size: HFS_BLOCK_SIZE as u32,
                         total_blocks: dc,
-                        extent: Extent {
-                            start_block: data_start_block + ds,
-                            block_count: dc,
-                        },
+                        extent: Extent { start_block: data_start_block + ds, block_count: dc },
                     }
                 } else {
                     ForkData::default()
@@ -988,10 +893,7 @@ fn build_catalog_btree(
                         logical_size: rlen,
                         clump_size: HFS_BLOCK_SIZE as u32,
                         total_blocks: rc,
-                        extent: Extent {
-                            start_block: data_start_block + rs,
-                            block_count: rc,
-                        },
+                        extent: Extent { start_block: data_start_block + rs, block_count: rc },
                     }
                 } else {
                     ForkData::default()
@@ -1028,15 +930,11 @@ fn build_catalog_btree(
     }
 
     records.sort_by(|a, b| {
-        a.parent_id
-            .cmp(&b.parent_id)
-            .then_with(|| hfs_fast_unicode_compare(&a.name_u16, &b.name_u16))
+        a.parent_id.cmp(&b.parent_id).then_with(|| hfs_fast_unicode_compare(&a.name_u16, &b.name_u16))
     });
 
-    let kv_pairs: Vec<(Vec<u8>, Vec<u8>)> = records
-        .into_iter()
-        .map(|r| (r.key_bytes, r.value_bytes))
-        .collect();
+    let kv_pairs: Vec<(Vec<u8>, Vec<u8>)> =
+        records.into_iter().map(|r| (r.key_bytes, r.value_bytes)).collect();
 
     build_btree(
         CATALOG_NODE_SIZE,
@@ -1082,10 +980,7 @@ fn build_attributes_btree(
                     logical_size: alen,
                     clump_size: HFS_BLOCK_SIZE as u32,
                     total_blocks: ac,
-                    extent: Extent {
-                        start_block: data_start_block + as_,
-                        block_count: ac,
-                    },
+                    extent: Extent { start_block: data_start_block + as_, block_count: ac },
                 };
                 v.extend_from_slice(&fork.encode());
                 v
@@ -1112,24 +1007,11 @@ fn build_attributes_btree(
     }
 
     // Attributes B-Tree keys are ordered by (fileID, attrName UTF-16 code units, startBlock).
-    records.sort_by(|a, b| {
-        a.file_id
-            .cmp(&b.file_id)
-            .then_with(|| a.name_u16.cmp(&b.name_u16))
-    });
+    records.sort_by(|a, b| a.file_id.cmp(&b.file_id).then_with(|| a.name_u16.cmp(&b.name_u16)));
 
-    let kv_pairs: Vec<(Vec<u8>, Vec<u8>)> = records
-        .into_iter()
-        .map(|r| (r.key_bytes, r.val_bytes))
-        .collect();
+    let kv_pairs: Vec<(Vec<u8>, Vec<u8>)> = records.into_iter().map(|r| (r.key_bytes, r.val_bytes)).collect();
 
-    build_btree(
-        ATTRIBUTES_NODE_SIZE,
-        266,
-        BT_BIG_KEYS_MASK | BT_VAR_INDEX_KEYS_MASK,
-        0,
-        &kv_pairs,
-    )
+    build_btree(ATTRIBUTES_NODE_SIZE, 266, BT_BIG_KEYS_MASK | BT_VAR_INDEX_KEYS_MASK, 0, &kv_pairs)
 }
 
 // Helper traits to keep the two-pass builder clean without duplicating node structs.
@@ -1188,24 +1070,8 @@ impl ExtentSource for NodeExtents {
     }
 }
 
-fn build_empty_btree(
-    node_size: usize,
-    max_key_len: u16,
-    attributes: u32,
-    key_compare_type: u8,
-) -> Vec<u8> {
-    build_btree_header_node(
-        node_size,
-        0,
-        0,
-        0,
-        0,
-        0,
-        max_key_len,
-        1,
-        attributes,
-        key_compare_type,
-    )
+fn build_empty_btree(node_size: usize, max_key_len: u16, attributes: u32, key_compare_type: u8) -> Vec<u8> {
+    build_btree_header_node(node_size, 0, 0, 0, 0, 0, max_key_len, 1, attributes, key_compare_type)
 }
 
 fn build_btree(
@@ -1216,12 +1082,7 @@ fn build_btree(
     kv_pairs: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<Vec<u8>> {
     if kv_pairs.is_empty() {
-        return Ok(build_empty_btree(
-            node_size,
-            max_key_len,
-            attributes,
-            key_compare_type,
-        ));
+        return Ok(build_empty_btree(node_size, max_key_len, attributes, key_compare_type));
     }
 
     // Reserve node 0 for header node.
@@ -1259,8 +1120,7 @@ fn build_btree(
             let node_id = level_start + i as u32;
             let f_link = if i + 1 < group_count { node_id + 1 } else { 0 };
             let b_link = if i > 0 { node_id - 1 } else { 0 };
-            let node_bytes =
-                encode_btree_node(node_size, BT_INDEX_NODE, height, f_link, b_link, group);
+            let node_bytes = encode_btree_node(node_size, BT_INDEX_NODE, height, f_link, b_link, group);
             nodes.push(node_bytes);
             next_level.push((node_id, group[0].0.clone()));
         }
@@ -1298,10 +1158,7 @@ fn build_btree(
 
 type BTreeRecord = (Vec<u8>, Vec<u8>);
 
-fn pack_records_into_nodes(
-    node_size: usize,
-    records: &[BTreeRecord],
-) -> Result<Vec<Vec<BTreeRecord>>> {
+fn pack_records_into_nodes(node_size: usize, records: &[BTreeRecord]) -> Result<Vec<Vec<BTreeRecord>>> {
     let mut groups: Vec<Vec<BTreeRecord>> = Vec::new();
     let mut cur: Vec<BTreeRecord> = Vec::new();
     let mut used = 14usize; // BTNodeDescriptor
@@ -1422,10 +1279,7 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
         return Err(PackageError::invalid_format("HFS+", "truncated B-Tree"));
     }
     if btree[8] as i8 != BT_HEADER_NODE {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            "B-Tree node 0 is not a header node",
-        ));
+        return Err(PackageError::invalid_format("HFS+", "B-Tree node 0 is not a header node"));
     }
     let leaf_records = u32::from_be_bytes(btree[20..24].try_into().unwrap()) as usize;
     let first_leaf = u32::from_be_bytes(btree[24..28].try_into().unwrap()) as usize;
@@ -1433,10 +1287,7 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
     let total_nodes = u32::from_be_bytes(btree[36..40].try_into().unwrap()) as usize;
 
     if node_size < 512 || !node_size.is_power_of_two() || total_nodes * node_size > btree.len() {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            "invalid B-Tree node size or truncated B-Tree",
-        ));
+        return Err(PackageError::invalid_format("HFS+", "invalid B-Tree node size or truncated B-Tree"));
     }
 
     if leaf_records == 0 || first_leaf == 0 {
@@ -1450,25 +1301,16 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
     while cur_node != 0 {
         visited += 1;
         if visited > total_nodes || cur_node >= total_nodes {
-            return Err(PackageError::invalid_format(
-                "HFS+",
-                "invalid or cyclic B-Tree leaf chain",
-            ));
+            return Err(PackageError::invalid_format("HFS+", "invalid or cyclic B-Tree leaf chain"));
         }
         let node = &btree[cur_node * node_size..(cur_node + 1) * node_size];
         if node[8] as i8 != BT_LEAF_NODE {
-            return Err(PackageError::invalid_format(
-                "HFS+",
-                "non-leaf node in B-Tree leaf chain",
-            ));
+            return Err(PackageError::invalid_format("HFS+", "non-leaf node in B-Tree leaf chain"));
         }
         let f_link = u32::from_be_bytes(node[0..4].try_into().unwrap()) as usize;
         let num_recs = u16::from_be_bytes([node[10], node[11]]) as usize;
         if (num_recs + 1) * 2 + 14 > node_size {
-            return Err(PackageError::invalid_format(
-                "HFS+",
-                "B-Tree leaf record count exceeds node size",
-            ));
+            return Err(PackageError::invalid_format("HFS+", "B-Tree leaf record count exceeds node size"));
         }
         for i in 0..num_recs {
             let off_slot = node_size - 2 * (i + 1);
@@ -1476,10 +1318,7 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
             let start = u16::from_be_bytes([node[off_slot], node[off_slot + 1]]) as usize;
             let end = u16::from_be_bytes([node[next_slot], node[next_slot + 1]]) as usize;
             if start < 14 || end < start || end > node_size - 2 * (num_recs + 1) {
-                return Err(PackageError::invalid_format(
-                    "HFS+",
-                    "invalid B-Tree record offset",
-                ));
+                return Err(PackageError::invalid_format("HFS+", "invalid B-Tree record offset"));
             }
             out.push(&node[start..end]);
         }
@@ -1489,10 +1328,7 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
     if out.len() != leaf_records {
         return Err(PackageError::invalid_format(
             "HFS+",
-            format!(
-                "B-Tree leaf record count mismatch: header says {leaf_records}, found {}",
-                out.len()
-            ),
+            format!("B-Tree leaf record count mismatch: header says {leaf_records}, found {}", out.len()),
         ));
     }
 
@@ -1502,9 +1338,7 @@ fn read_btree_leaf_records(btree: &[u8]) -> Result<Vec<&[u8]>> {
 /// Returns true for Unicode ranges excluded from HFS+ TN1150 NFD decomposition.
 fn is_hfs_non_decomposed(ch: char) -> bool {
     let cp = ch as u32;
-    (0x2000..=0x2FFF).contains(&cp)
-        || (0xF900..=0xFAFF).contains(&cp)
-        || (0x2F800..=0x2FAFF).contains(&cp)
+    (0x2000..=0x2FFF).contains(&cp) || (0xF900..=0xFAFF).contains(&cp) || (0x2F800..=0x2FAFF).contains(&cp)
 }
 
 /// Encode a UTF-8 filename into HFS+ NFD UTF-16 code units (respecting TN1150's
@@ -1567,19 +1401,10 @@ fn encode_hfs_attr_name(name: &str) -> Result<Vec<u16>> {
 
 fn decode_utf16_be_raw(bytes: &[u8]) -> Result<String> {
     if !bytes.len().is_multiple_of(2) {
-        return Err(PackageError::invalid_format(
-            "HFS+",
-            "odd UTF-16 byte length",
-        ));
+        return Err(PackageError::invalid_format("HFS+", "odd UTF-16 byte length"));
     }
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
-        .collect();
-    String::from_utf16(&units)
-        .map_err(|_| PackageError::invalid_format("HFS+", "invalid UTF-16 sequence"))
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    String::from_utf16(&units).map_err(|_| PackageError::invalid_format("HFS+", "invalid UTF-16 sequence"))
 }
 
 fn decode_utf16_be(bytes: &[u8]) -> Result<String> {
@@ -1620,7 +1445,5 @@ fn hfs_fast_unicode_compare(a: &[u16], b: &[u16]) -> Ordering {
 }
 
 fn unix_to_hfs_time(unix_secs: u64) -> u32 {
-    unix_secs
-        .saturating_add(HFS_EPOCH_DELTA)
-        .min(u64::from(u32::MAX)) as u32
+    unix_secs.saturating_add(HFS_EPOCH_DELTA).min(u64::from(u32::MAX)) as u32
 }

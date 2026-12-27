@@ -84,12 +84,7 @@ pub struct KolyHeader {
 /// SuperBlob is placed directly after the UDIF XML plist and referenced via
 /// `koly.code_signature_offset` and `koly.code_signature_length`.
 pub trait DmgSigner {
-    fn sign_dmg(
-        &self,
-        data_fork: &[u8],
-        xml_plist: &[u8],
-        koly_preview: &KolyHeader,
-    ) -> Result<Vec<u8>>;
+    fn sign_dmg(&self, data_fork: &[u8], xml_plist: &[u8], koly_preview: &KolyHeader) -> Result<Vec<u8>>;
 }
 
 /// Summary returned after strictly verifying a `.dmg` file.
@@ -114,26 +109,18 @@ pub fn create_dmg_bytes(
         )));
     }
     let mut final_tree = tree.clone();
-    if options.include_applications_symlink
-        && !final_tree.entries.iter().any(|e| e.path == "Applications")
-    {
+    if options.include_applications_symlink && !final_tree.entries.iter().any(|e| e.path == "Applications") {
         final_tree.entries.push(TreeEntry {
             path: "Applications".to_string(),
             mode: 0o777,
             kind: EntryKind::Symlink("/Applications".to_string()),
             xattrs: Default::default(),
         });
-        final_tree
-            .entries
-            .sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+        final_tree.entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     }
 
-    let hfs_image = build_hfsplus_image(
-        &options.volume_name,
-        &final_tree,
-        options.timestamp,
-        options.preserve_xattrs,
-    )?;
+    let hfs_image =
+        build_hfsplus_image(&options.volume_name, &final_tree, options.timestamp, options.preserve_xattrs)?;
     let gpt = wrap_hfsplus_in_gpt(&hfs_image)?;
 
     let backup_table_lba = gpt.hfs_start_lba + gpt.hfs_sector_count;
@@ -143,41 +130,11 @@ pub fn create_dmg_bytes(
     let regions: Vec<(&str, i32, u64, u64, bool)> = vec![
         ("Protective Master Boot Record (MBR : 0)", -1, 0, 1, false),
         ("GPT Header (Primary GPT Header : 1)", 0, 1, 1, false),
-        (
-            "GPT Partition Data (Primary GPT Table : 2)",
-            1,
-            2,
-            GPT_TABLE_SECTORS,
-            false,
-        ),
-        (
-            "(Apple_Free : 3)",
-            2,
-            2 + GPT_TABLE_SECTORS,
-            HFS_START_LBA - (2 + GPT_TABLE_SECTORS),
-            true,
-        ),
-        (
-            "disk image (Apple_HFS : 4)",
-            3,
-            gpt.hfs_start_lba,
-            gpt.hfs_sector_count,
-            false,
-        ),
-        (
-            "GPT Partition Data (Backup GPT Table : 5)",
-            4,
-            backup_table_lba,
-            GPT_TABLE_SECTORS,
-            false,
-        ),
-        (
-            "GPT Header (Backup GPT Header : 6)",
-            5,
-            backup_header_lba,
-            1,
-            false,
-        ),
+        ("GPT Partition Data (Primary GPT Table : 2)", 1, 2, GPT_TABLE_SECTORS, false),
+        ("(Apple_Free : 3)", 2, 2 + GPT_TABLE_SECTORS, HFS_START_LBA - (2 + GPT_TABLE_SECTORS), true),
+        ("disk image (Apple_HFS : 4)", 3, gpt.hfs_start_lba, gpt.hfs_sector_count, false),
+        ("GPT Partition Data (Backup GPT Table : 5)", 4, backup_table_lba, GPT_TABLE_SECTORS, false),
+        ("GPT Header (Backup GPT Header : 6)", 5, backup_header_lba, 1, false),
     ];
 
     let mut data_fork = Vec::new();
@@ -190,11 +147,7 @@ pub fn create_dmg_bytes(
         let region_bytes = &gpt.raw_image[byte_start..byte_start + byte_len];
         // UDIF `CHUNK_IGNORE` (0x00000002) regions are skipped by `hdiutil verify`
         // when hashing a partition, yielding a CRC32 of 0.
-        let region_crc = if is_free {
-            0
-        } else {
-            crc32fast::hash(region_bytes)
-        };
+        let region_crc = if is_free { 0 } else { crc32fast::hash(region_bytes) };
         mish_crcs_be.extend_from_slice(&region_crc.to_be_bytes());
 
         let part_data_offset = data_fork.len() as u64;
@@ -206,25 +159,14 @@ pub fn create_dmg_bytes(
             let mut rel_sector = 0usize;
             while rel_sector < sector_count as usize {
                 let take = (sector_count as usize - rel_sector).min(MAX_SECTORS_PER_CHUNK);
-                let slice =
-                    &region_bytes[rel_sector * SECTOR_SIZE..(rel_sector + take) * SECTOR_SIZE];
+                let slice = &region_bytes[rel_sector * SECTOR_SIZE..(rel_sector + take) * SECTOR_SIZE];
                 let rel_comp_off = (data_fork.len() as u64) - part_data_offset;
                 if slice.iter().all(|&b| b == 0) {
-                    chunks.push((
-                        CHUNK_ZERO_FILL,
-                        rel_sector as u64,
-                        take as u64,
-                        rel_comp_off,
-                        0,
-                    ));
+                    chunks.push((CHUNK_ZERO_FILL, rel_sector as u64, take as u64, rel_comp_off, 0));
                 } else {
-                    let mut enc =
-                        ZlibEncoder::new(Vec::new(), Compression::new(options.compression_level));
-                    enc.write_all(slice)
-                        .map_err(|e| PackageError::io("dmg zlib write", e))?;
-                    let comp = enc
-                        .finish()
-                        .map_err(|e| PackageError::io("dmg zlib finish", e))?;
+                    let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(options.compression_level));
+                    enc.write_all(slice).map_err(|e| PackageError::io("dmg zlib write", e))?;
+                    let comp = enc.finish().map_err(|e| PackageError::io("dmg zlib finish", e))?;
                     if comp.len() < slice.len() {
                         data_fork.extend_from_slice(&comp);
                         chunks.push((
@@ -252,14 +194,7 @@ pub fn create_dmg_bytes(
         let end_rel_off = (data_fork.len() as u64) - part_data_offset;
         chunks.push((CHUNK_TERMINATOR, sector_count, 0, end_rel_off, 0));
 
-        let mish = encode_mish(
-            start_lba,
-            sector_count,
-            part_data_offset,
-            idx as u32,
-            region_crc,
-            &chunks,
-        );
+        let mish = encode_mish(start_lba, sector_count, part_data_offset, idx as u32, region_crc, &chunks);
         blkx_entries.push((name.to_string(), id, mish));
     }
 
@@ -293,9 +228,7 @@ pub fn create_dmg_bytes(
     let sig_bytes = if let Some(s) = signer {
         let sig = s.sign_dmg(&data_fork, xml_plist.as_bytes(), &koly)?;
         if sig.is_empty() {
-            return Err(PackageError::signing(
-                "DmgSigner returned empty code signature",
-            ));
+            return Err(PackageError::signing("DmgSigner returned empty code signature"));
         }
         koly.code_signature_offset = xml_offset + xml_length;
         koly.code_signature_length = sig.len() as u64;
@@ -334,8 +267,7 @@ pub fn create_dmg_file(
         fs::create_dir_all(parent)
             .map_err(|e| PackageError::io(format!("create dir {}", parent.display()), e))?;
     }
-    fs::write(output, bytes)
-        .map_err(|e| PackageError::io(format!("write DMG {}", output.display()), e))
+    fs::write(output, bytes).map_err(|e| PackageError::io(format!("write DMG {}", output.display()), e))
 }
 
 /// Attach a pre-computed code signature SuperBlob to an existing unsigned UDIF DMG,
@@ -349,10 +281,7 @@ pub fn attach_dmg_signature(dmg_bytes: &[u8], signature: &[u8]) -> Result<Vec<u8
     let mut koly = parse_koly(dmg_bytes)?;
     let xml_end = (koly.xml_offset + koly.xml_length) as usize;
     if xml_end + KOLY_SIZE > dmg_bytes.len() {
-        return Err(PackageError::invalid_format(
-            "DMG",
-            "XML plist range extends past koly trailer",
-        ));
+        return Err(PackageError::invalid_format("DMG", "XML plist range extends past koly trailer"));
     }
     koly.code_signature_offset = xml_end as u64;
     koly.code_signature_length = signature.len() as u64;
@@ -376,10 +305,7 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
         .checked_add(koly.data_fork_length as usize)
         .ok_or_else(|| PackageError::invalid_format("DMG", "data fork range overflow"))?;
     if df_end > trailer_start {
-        return Err(PackageError::invalid_format(
-            "DMG",
-            "data fork extends past koly trailer",
-        ));
+        return Err(PackageError::invalid_format("DMG", "data fork extends past koly trailer"));
     }
     let data_fork = &dmg_bytes[df_start..df_end];
     let actual_df_crc = crc32fast::hash(data_fork);
@@ -398,10 +324,7 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
         .checked_add(koly.xml_length as usize)
         .ok_or_else(|| PackageError::invalid_format("DMG", "XML plist range overflow"))?;
     if xml_end > trailer_start {
-        return Err(PackageError::invalid_format(
-            "DMG",
-            "XML plist extends past koly trailer",
-        ));
+        return Err(PackageError::invalid_format("DMG", "XML plist extends past koly trailer"));
     }
     let xml_str = std::str::from_utf8(&dmg_bytes[xml_start..xml_end])
         .map_err(|_| PackageError::invalid_format("DMG", "XML plist is not valid UTF-8"))?;
@@ -412,28 +335,20 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
             .checked_add(koly.code_signature_length)
             .ok_or_else(|| PackageError::invalid_format("DMG", "code signature range overflow"))?;
         if sig_end > trailer_start as u64 {
-            return Err(PackageError::invalid_format(
-                "DMG",
-                "code signature extends past koly trailer",
-            ));
+            return Err(PackageError::invalid_format("DMG", "code signature extends past koly trailer"));
         }
     }
 
     let mish_blobs = extract_blkx_mish_blobs(xml_str)?;
     if mish_blobs.is_empty() {
-        return Err(PackageError::invalid_format(
-            "DMG",
-            "no blkx mish tables found in XML plist",
-        ));
+        return Err(PackageError::invalid_format("DMG", "no blkx mish tables found in XML plist"));
     }
 
     let total_disk_bytes = (koly.sector_count as usize)
         .checked_mul(SECTOR_SIZE)
         .ok_or_else(|| PackageError::invalid_format("DMG", "disk image size overflow"))?;
     if total_disk_bytes > 512 * 1024 * 1024 {
-        return Err(PackageError::unsupported(
-            "in-memory DMG verification limit (512 MiB) exceeded",
-        ));
+        return Err(PackageError::unsupported("in-memory DMG verification limit (512 MiB) exceeded"));
     }
     let mut disk = vec![0u8; total_disk_bytes];
     let mut mish_crcs_be = Vec::with_capacity(mish_blobs.len() * 4);
@@ -449,10 +364,7 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
         let chunk_count = u32::from_be_bytes(mish[200..204].try_into().unwrap()) as usize;
 
         if MISH_HEADER_SIZE + chunk_count * MISH_CHUNK_SIZE > mish.len() {
-            return Err(PackageError::invalid_format(
-                "DMG",
-                "mish chunk table truncated",
-            ));
+            return Err(PackageError::invalid_format("DMG", "mish chunk table truncated"));
         }
 
         let part_byte_start = (part_start_sector as usize)
@@ -462,10 +374,7 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
             .checked_mul(SECTOR_SIZE)
             .ok_or_else(|| PackageError::invalid_format("DMG", "partition byte length overflow"))?;
         if part_byte_start + part_byte_len > disk.len() {
-            return Err(PackageError::invalid_format(
-                "DMG",
-                "mish partition exceeds koly sector_count",
-            ));
+            return Err(PackageError::invalid_format("DMG", "mish partition exceeds koly sector_count"));
         }
 
         let mut saw_terminator = false;
@@ -489,10 +398,7 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
             let dst_start = part_byte_start + (rel_sector as usize) * SECTOR_SIZE;
             let dst_len = (sec_count as usize) * SECTOR_SIZE;
             if dst_start + dst_len > part_byte_start + part_byte_len {
-                return Err(PackageError::invalid_format(
-                    "DMG",
-                    "mish chunk writes past partition boundary",
-                ));
+                return Err(PackageError::invalid_format("DMG", "mish chunk writes past partition boundary"));
             }
 
             match entry_type {
@@ -512,36 +418,26 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
                             "raw chunk out of bounds or size mismatch",
                         ));
                     }
-                    disk[dst_start..dst_start + dst_len]
-                        .copy_from_slice(&data_fork[src_start..src_end]);
+                    disk[dst_start..dst_start + dst_len].copy_from_slice(&data_fork[src_start..src_end]);
                     mish_hasher.update(&disk[dst_start..dst_start + dst_len]);
                 }
                 CHUNK_ZLIB => {
                     let src_start = (part_data_offset + comp_off) as usize;
-                    let src_end = src_start.checked_add(comp_len as usize).ok_or_else(|| {
-                        PackageError::invalid_format("DMG", "zlib chunk overflow")
-                    })?;
+                    let src_end = src_start
+                        .checked_add(comp_len as usize)
+                        .ok_or_else(|| PackageError::invalid_format("DMG", "zlib chunk overflow"))?;
                     if src_end > data_fork.len() {
-                        return Err(PackageError::invalid_format(
-                            "DMG",
-                            "zlib chunk extends past data fork",
-                        ));
+                        return Err(PackageError::invalid_format("DMG", "zlib chunk extends past data fork"));
                     }
                     let mut dec = ZlibDecoder::new(&data_fork[src_start..src_end]);
                     let mut raw = Vec::with_capacity(dst_len);
                     dec.read_to_end(&mut raw).map_err(|e| {
-                        PackageError::invalid_format(
-                            "DMG",
-                            format!("zlib chunk decompression failed: {e}"),
-                        )
+                        PackageError::invalid_format("DMG", format!("zlib chunk decompression failed: {e}"))
                     })?;
                     if raw.len() != dst_len {
                         return Err(PackageError::invalid_format(
                             "DMG",
-                            format!(
-                                "zlib chunk size mismatch: expected {dst_len}, got {}",
-                                raw.len()
-                            ),
+                            format!("zlib chunk size mismatch: expected {dst_len}, got {}", raw.len()),
                         ));
                     }
                     disk[dst_start..dst_start + dst_len].copy_from_slice(&raw);
@@ -587,11 +483,7 @@ pub fn verify_dmg(dmg_bytes: &[u8]) -> Result<DmgInfo> {
     let hfs_slice = extract_hfsplus_from_gpt(&disk)?;
     let hfs = read_hfsplus_image(hfs_slice)?;
 
-    Ok(DmgInfo {
-        has_code_signature: koly.code_signature_length > 0,
-        koly,
-        hfs,
-    })
+    Ok(DmgInfo { has_code_signature: koly.code_signature_length > 0, koly, hfs })
 }
 
 fn encode_mish(
@@ -665,17 +557,11 @@ fn encode_koly(koly: &KolyHeader) -> [u8; KOLY_SIZE] {
 
 fn parse_koly(dmg_bytes: &[u8]) -> Result<KolyHeader> {
     if dmg_bytes.len() < KOLY_SIZE {
-        return Err(PackageError::invalid_format(
-            "DMG",
-            "file too short to contain 512-byte koly trailer",
-        ));
+        return Err(PackageError::invalid_format("DMG", "file too short to contain 512-byte koly trailer"));
     }
     let k = &dmg_bytes[dmg_bytes.len() - KOLY_SIZE..];
     if &k[0..4] != KOLY_MAGIC {
-        return Err(PackageError::invalid_format(
-            "DMG",
-            "missing 'koly' trailer signature",
-        ));
+        return Err(PackageError::invalid_format("DMG", "missing 'koly' trailer signature"));
     }
     let version = u32::from_be_bytes(k[4..8].try_into().unwrap());
     let header_size = u32::from_be_bytes(k[8..12].try_into().unwrap());

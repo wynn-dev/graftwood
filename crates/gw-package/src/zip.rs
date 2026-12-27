@@ -43,11 +43,7 @@ pub struct ZipOptions {
 
 impl Default for ZipOptions {
     fn default() -> Self {
-        Self {
-            timestamp: DEFAULT_TIMESTAMP,
-            compression_level: 6,
-            preserve_xattrs: true,
-        }
+        Self { timestamp: DEFAULT_TIMESTAMP, compression_level: 6, preserve_xattrs: true }
     }
 }
 
@@ -185,8 +181,7 @@ pub fn create_zip_file(
         fs::create_dir_all(parent)
             .map_err(|e| PackageError::io(format!("create dir {}", parent.display()), e))?;
     }
-    fs::write(output, bytes)
-        .map_err(|e| PackageError::io(format!("write ZIP {}", output.display()), e))
+    fs::write(output, bytes).map_err(|e| PackageError::io(format!("write ZIP {}", output.display()), e))
 }
 
 /// Strictly parse and verify a ZIP archive, returning its reconstructed [`FileTree`]
@@ -196,9 +191,7 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
     let disk_num = read_u16_le(bytes, eocd_pos + 4)?;
     let cd_disk = read_u16_le(bytes, eocd_pos + 6)?;
     if disk_num != 0 || cd_disk != 0 {
-        return Err(PackageError::unsupported(
-            "multi-disk ZIP archives are not supported",
-        ));
+        return Err(PackageError::unsupported("multi-disk ZIP archives are not supported"));
     }
 
     let mut total_entries = u64::from(read_u16_le(bytes, eocd_pos + 10)?);
@@ -206,33 +199,21 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
     let mut cd_offset = u64::from(read_u32_le(bytes, eocd_pos + 16)?);
     let comment_len = read_u16_le(bytes, eocd_pos + 20)? as usize;
     if eocd_pos + 22 + comment_len != bytes.len() {
-        return Err(PackageError::invalid_format(
-            "ZIP",
-            "trailing bytes or truncated EOCD comment",
-        ));
+        return Err(PackageError::invalid_format("ZIP", "trailing bytes or truncated EOCD comment"));
     }
 
     // Check for ZIP64 locator immediately preceding EOCD.
     if total_entries == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
         if eocd_pos < 20 {
-            return Err(PackageError::invalid_format(
-                "ZIP",
-                "missing ZIP64 EOCD locator",
-            ));
+            return Err(PackageError::invalid_format("ZIP", "missing ZIP64 EOCD locator"));
         }
         let loc_pos = eocd_pos - 20;
         if read_u32_le(bytes, loc_pos)? != SIG_ZIP64_LOCATOR {
-            return Err(PackageError::invalid_format(
-                "ZIP",
-                "invalid ZIP64 EOCD locator signature",
-            ));
+            return Err(PackageError::invalid_format("ZIP", "invalid ZIP64 EOCD locator signature"));
         }
         let z64_off = read_u64_le(bytes, loc_pos + 8)? as usize;
         if z64_off + 56 > loc_pos || read_u32_le(bytes, z64_off)? != SIG_ZIP64_EOCD {
-            return Err(PackageError::invalid_format(
-                "ZIP",
-                "invalid or truncated ZIP64 EOCD",
-            ));
+            return Err(PackageError::invalid_format("ZIP", "invalid or truncated ZIP64 EOCD"));
         }
         total_entries = read_u64_le(bytes, z64_off + 32)?;
         cd_size = read_u64_le(bytes, z64_off + 40)?;
@@ -243,10 +224,7 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
         .checked_add(cd_size)
         .ok_or_else(|| PackageError::invalid_format("ZIP", "central directory range overflow"))?;
     if cd_end > eocd_pos as u64 {
-        return Err(PackageError::invalid_format(
-            "ZIP",
-            "central directory extends past EOCD",
-        ));
+        return Err(PackageError::invalid_format("ZIP", "central directory extends past EOCD"));
     }
 
     let mut cur = cd_offset as usize;
@@ -270,9 +248,7 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
         let version_made_by = read_u16_le(bytes, cur + 4)?;
         let flags = read_u16_le(bytes, cur + 8)?;
         if flags & 0x0001 != 0 {
-            return Err(PackageError::unsupported(
-                "encrypted ZIP entries are not supported",
-            ));
+            return Err(PackageError::unsupported("encrypted ZIP entries are not supported"));
         }
         let method = read_u16_le(bytes, cur + 10)?;
         let expected_crc = read_u32_le(bytes, cur + 16)?;
@@ -347,16 +323,8 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
         let lfh_extra = &bytes[lfh + 30 + lfh_name_len..data_start];
         if (flags & 0x0008) == 0 {
             let mut dummy_offset = 0u64;
-            apply_zip64_extra(
-                lfh_extra,
-                &mut lfh_uncomp_size,
-                &mut lfh_comp_size,
-                &mut dummy_offset,
-            )?;
-            if lfh_crc != expected_crc
-                || lfh_comp_size != comp_size
-                || lfh_uncomp_size != uncomp_size
-            {
+            apply_zip64_extra(lfh_extra, &mut lfh_uncomp_size, &mut lfh_comp_size, &mut dummy_offset)?;
+            if lfh_crc != expected_crc || lfh_comp_size != comp_size || lfh_uncomp_size != uncomp_size {
                 return Err(PackageError::invalid_format(
                     "ZIP",
                     format!(
@@ -452,52 +420,28 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
         validate_relative_path(norm_path)?;
 
         let host_os = version_made_by >> 8;
-        let unix_mode = if host_os == 3 {
-            external_attrs >> 16
-        } else {
-            0
-        };
+        let unix_mode = if host_os == 3 { external_attrs >> 16 } else { 0 };
         let file_type = unix_mode & S_IFMT;
         let has_unix_mode = host_os == 3 && unix_mode != 0;
         let perm = (unix_mode & 0o7777) as u16;
 
         let (kind, mode) = if is_dir_name || file_type == S_IFDIR {
-            (
-                EntryKind::Directory,
-                if has_unix_mode { perm } else { 0o755 },
-            )
+            (EntryKind::Directory, if has_unix_mode { perm } else { 0o755 })
         } else if file_type == S_IFLNK {
             let target = String::from_utf8(data).map_err(|_| {
-                PackageError::invalid_format(
-                    "ZIP",
-                    format!("non-UTF-8 symlink target for '{norm_path}'"),
-                )
+                PackageError::invalid_format("ZIP", format!("non-UTF-8 symlink target for '{norm_path}'"))
             })?;
-            (
-                EntryKind::Symlink(target),
-                if has_unix_mode { perm } else { 0o777 },
-            )
+            (EntryKind::Symlink(target), if has_unix_mode { perm } else { 0o777 })
         } else {
-            (
-                EntryKind::File(data),
-                if has_unix_mode { perm } else { 0o644 },
-            )
+            (EntryKind::File(data), if has_unix_mode { perm } else { 0o644 })
         };
 
         if normal_entries.contains_key(norm_path) {
-            return Err(PackageError::invalid_format(
-                "ZIP",
-                format!("duplicate entry '{norm_path}'"),
-            ));
+            return Err(PackageError::invalid_format("ZIP", format!("duplicate entry '{norm_path}'")));
         }
         normal_entries.insert(
             norm_path.to_string(),
-            TreeEntry {
-                path: norm_path.to_string(),
-                mode,
-                kind,
-                xattrs: BTreeMap::new(),
-            },
+            TreeEntry { path: norm_path.to_string(), mode, kind, xattrs: BTreeMap::new() },
         );
         cur = next_cur;
     }
@@ -522,9 +466,7 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
         }
     }
 
-    let tree = FileTree {
-        entries: normal_entries.into_values().collect(),
-    };
+    let tree = FileTree { entries: normal_entries.into_values().collect() };
     tree.validate()?;
     Ok(tree)
 }
@@ -532,8 +474,8 @@ pub fn read_zip(bytes: &[u8]) -> Result<FileTree> {
 /// Extract a ZIP file on disk to `dest_dir`, preserving symlinks, permissions,
 /// UTF-8 filenames, and extended attributes.
 pub fn extract_zip_file(archive: &Path, dest_dir: &Path) -> Result<FileTree> {
-    let bytes = fs::read(archive)
-        .map_err(|e| PackageError::io(format!("read ZIP {}", archive.display()), e))?;
+    let bytes =
+        fs::read(archive).map_err(|e| PackageError::io(format!("read ZIP {}", archive.display()), e))?;
     let tree = read_zip(&bytes)?;
     tree.write_to_dir(dest_dir)?;
     Ok(tree)
@@ -556,22 +498,18 @@ fn write_raw_zip(items: &[RawZipItem], timestamp: u64, compression_level: u32) -
         let crc = crc32fast::hash(&item.data);
         let uncomp_size = item.data.len() as u64;
 
-        let (method, payload) =
-            if item.allow_deflate && !item.data.is_empty() && compression_level > 0 {
-                let mut enc = DeflateEncoder::new(Vec::new(), Compression::new(compression_level));
-                enc.write_all(&item.data)
-                    .map_err(|e| PackageError::io("deflate write", e))?;
-                let compressed = enc
-                    .finish()
-                    .map_err(|e| PackageError::io("deflate finish", e))?;
-                if compressed.len() < item.data.len() {
-                    (METHOD_DEFLATE, compressed)
-                } else {
-                    (METHOD_STORED, item.data.clone())
-                }
+        let (method, payload) = if item.allow_deflate && !item.data.is_empty() && compression_level > 0 {
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::new(compression_level));
+            enc.write_all(&item.data).map_err(|e| PackageError::io("deflate write", e))?;
+            let compressed = enc.finish().map_err(|e| PackageError::io("deflate finish", e))?;
+            if compressed.len() < item.data.len() {
+                (METHOD_DEFLATE, compressed)
             } else {
                 (METHOD_STORED, item.data.clone())
-            };
+            }
+        } else {
+            (METHOD_STORED, item.data.clone())
+        };
 
         let comp_size = payload.len() as u64;
         let local_offset = out.len() as u64;
@@ -593,11 +531,7 @@ fn write_raw_zip(items: &[RawZipItem], timestamp: u64, compression_level: u32) -
             local_extra.extend_from_slice(&ts32.to_le_bytes());
         }
 
-        let version_needed: u16 = if need_z64_sizes || need_z64_offset {
-            45
-        } else {
-            20
-        };
+        let version_needed: u16 = if need_z64_sizes || need_z64_offset { 45 } else { 20 };
         let version_made_by: u16 = (3 << 8) | version_needed.max(30);
 
         // Local file header (30 bytes)
@@ -608,22 +542,8 @@ fn write_raw_zip(items: &[RawZipItem], timestamp: u64, compression_level: u32) -
         out.extend_from_slice(&dos_time.to_le_bytes());
         out.extend_from_slice(&dos_date.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(
-            &(if need_z64_sizes {
-                u32::MAX
-            } else {
-                comp_size as u32
-            })
-            .to_le_bytes(),
-        );
-        out.extend_from_slice(
-            &(if need_z64_sizes {
-                u32::MAX
-            } else {
-                uncomp_size as u32
-            })
-            .to_le_bytes(),
-        );
+        out.extend_from_slice(&(if need_z64_sizes { u32::MAX } else { comp_size as u32 }).to_le_bytes());
+        out.extend_from_slice(&(if need_z64_sizes { u32::MAX } else { uncomp_size as u32 }).to_le_bytes());
         out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
         out.extend_from_slice(&(local_extra.len() as u16).to_le_bytes());
         out.extend_from_slice(name_bytes);
@@ -750,10 +670,7 @@ fn find_eocd(bytes: &[u8]) -> Result<usize> {
             }
         }
     }
-    Err(PackageError::invalid_format(
-        "ZIP",
-        "End of Central Directory signature not found",
-    ))
+    Err(PackageError::invalid_format("ZIP", "End of Central Directory signature not found"))
 }
 
 fn apply_zip64_extra(
@@ -775,30 +692,21 @@ fn apply_zip64_extra(
             let end = cur + len;
             if *uncomp_size == u64::from(u32::MAX) {
                 if off + 8 > end {
-                    return Err(PackageError::invalid_format(
-                        "ZIP",
-                        "truncated ZIP64 uncompressed size",
-                    ));
+                    return Err(PackageError::invalid_format("ZIP", "truncated ZIP64 uncompressed size"));
                 }
                 *uncomp_size = read_u64_le(extra, off)?;
                 off += 8;
             }
             if *comp_size == u64::from(u32::MAX) {
                 if off + 8 > end {
-                    return Err(PackageError::invalid_format(
-                        "ZIP",
-                        "truncated ZIP64 compressed size",
-                    ));
+                    return Err(PackageError::invalid_format("ZIP", "truncated ZIP64 compressed size"));
                 }
                 *comp_size = read_u64_le(extra, off)?;
                 off += 8;
             }
             if *local_offset == u64::from(u32::MAX) {
                 if off + 8 > end {
-                    return Err(PackageError::invalid_format(
-                        "ZIP",
-                        "truncated ZIP64 local header offset",
-                    ));
+                    return Err(PackageError::invalid_format("ZIP", "truncated ZIP64 local header offset"));
                 }
                 *local_offset = read_u64_le(extra, off)?;
             }
@@ -834,24 +742,16 @@ fn unix_to_dos_datetime(secs: u64) -> (u16, u16) {
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> Result<u16> {
-    let s = buf
-        .get(off..off + 2)
-        .ok_or_else(|| PackageError::invalid_format("ZIP", "unexpected EOF"))?;
+    let s = buf.get(off..off + 2).ok_or_else(|| PackageError::invalid_format("ZIP", "unexpected EOF"))?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn read_u32_le(buf: &[u8], off: usize) -> Result<u32> {
-    let s = buf
-        .get(off..off + 4)
-        .ok_or_else(|| PackageError::invalid_format("ZIP", "unexpected EOF"))?;
+    let s = buf.get(off..off + 4).ok_or_else(|| PackageError::invalid_format("ZIP", "unexpected EOF"))?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn read_u64_le(buf: &[u8], off: usize) -> Result<u64> {
-    let s = buf
-        .get(off..off + 8)
-        .ok_or_else(|| PackageError::invalid_format("ZIP", "unexpected EOF"))?;
-    Ok(u64::from_le_bytes([
-        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-    ]))
+    let s = buf.get(off..off + 8).ok_or_else(|| PackageError::invalid_format("ZIP", "unexpected EOF"))?;
+    Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }

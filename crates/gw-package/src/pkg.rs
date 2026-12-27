@@ -74,18 +74,12 @@ pub fn create_pkg_bytes(
     validate_pkg_options(options)?;
     tree.validate()?;
     if tree.entries.is_empty() {
-        return Err(PackageError::unsupported(
-            "cannot create a .pkg with an empty payload",
-        ));
+        return Err(PackageError::unsupported("cannot create a .pkg with an empty payload"));
     }
 
     let bom_bytes = build_bom(tree, options.timestamp)?;
-    let payload_bytes = encode_cpio_gzip(
-        tree,
-        options.timestamp,
-        options.compression_level,
-        options.preserve_xattrs,
-    )?;
+    let payload_bytes =
+        encode_cpio_gzip(tree, options.timestamp, options.compression_level, options.preserve_xattrs)?;
 
     let number_of_files = tree.entries.len() + 1; // including root `.`
     let install_bytes: u64 = tree
@@ -138,42 +132,21 @@ pub fn create_pkg_bytes(
             xml_escape(&comp_name),
         );
         vec![
-            XarNode::File {
-                name: "Distribution".to_string(),
-                data: dist_xml.into_bytes(),
-            },
+            XarNode::File { name: "Distribution".to_string(), data: dist_xml.into_bytes() },
             XarNode::Directory {
                 name: comp_name,
                 children: vec![
-                    XarNode::File {
-                        name: "Bom".to_string(),
-                        data: bom_bytes,
-                    },
-                    XarNode::File {
-                        name: "PackageInfo".to_string(),
-                        data: package_info_xml.into_bytes(),
-                    },
-                    XarNode::File {
-                        name: "Payload".to_string(),
-                        data: payload_bytes,
-                    },
+                    XarNode::File { name: "Bom".to_string(), data: bom_bytes },
+                    XarNode::File { name: "PackageInfo".to_string(), data: package_info_xml.into_bytes() },
+                    XarNode::File { name: "Payload".to_string(), data: payload_bytes },
                 ],
             },
         ]
     } else {
         vec![
-            XarNode::File {
-                name: "Bom".to_string(),
-                data: bom_bytes,
-            },
-            XarNode::File {
-                name: "PackageInfo".to_string(),
-                data: package_info_xml.into_bytes(),
-            },
-            XarNode::File {
-                name: "Payload".to_string(),
-                data: payload_bytes,
-            },
+            XarNode::File { name: "Bom".to_string(), data: bom_bytes },
+            XarNode::File { name: "PackageInfo".to_string(), data: package_info_xml.into_bytes() },
+            XarNode::File { name: "Payload".to_string(), data: payload_bytes },
         ]
     };
 
@@ -196,8 +169,7 @@ pub fn create_pkg_file(
         fs::create_dir_all(parent)
             .map_err(|e| PackageError::io(format!("create dir {}", parent.display()), e))?;
     }
-    fs::write(output, bytes)
-        .map_err(|e| PackageError::io(format!("write PKG {}", output.display()), e))
+    fs::write(output, bytes).map_err(|e| PackageError::io(format!("write PKG {}", output.display()), e))
 }
 
 /// Strictly verify a macOS `.pkg` (component or product archive), checking XAR TOC
@@ -213,20 +185,17 @@ pub fn verify_pkg(bytes: &[u8]) -> Result<PkgInfo> {
         crate::xml::validate_well_formed_xml(dist_str, "installer-gui-script", "PKG")?;
     }
     let (pkg_info_bytes, bom_bytes, payload_bytes) = if is_product_archive {
-        let pkg_info_key = xar
-            .files
-            .keys()
-            .find(|k| k.ends_with("/PackageInfo"))
-            .cloned()
-            .ok_or_else(|| {
+        let pkg_info_key =
+            xar.files.keys().find(|k| k.ends_with("/PackageInfo")).cloned().ok_or_else(|| {
                 PackageError::invalid_format("PKG", "product archive missing component PackageInfo")
             })?;
         let comp_prefix = &pkg_info_key[..pkg_info_key.len() - "/PackageInfo".len()];
         let bom_key = format!("{comp_prefix}/Bom");
         let payload_key = format!("{comp_prefix}/Payload");
-        let bom = xar.files.get(&bom_key).ok_or_else(|| {
-            PackageError::invalid_format("PKG", format!("missing component '{bom_key}'"))
-        })?;
+        let bom = xar
+            .files
+            .get(&bom_key)
+            .ok_or_else(|| PackageError::invalid_format("PKG", format!("missing component '{bom_key}'")))?;
         let payload = xar.files.get(&payload_key).ok_or_else(|| {
             PackageError::invalid_format("PKG", format!("missing component '{payload_key}'"))
         })?;
@@ -236,23 +205,17 @@ pub fn verify_pkg(bytes: &[u8]) -> Result<PkgInfo> {
             .files
             .get("PackageInfo")
             .ok_or_else(|| PackageError::invalid_format("PKG", "missing PackageInfo"))?;
-        let bom = xar
-            .files
-            .get("Bom")
-            .ok_or_else(|| PackageError::invalid_format("PKG", "missing Bom"))?;
-        let payload = xar
-            .files
-            .get("Payload")
-            .ok_or_else(|| PackageError::invalid_format("PKG", "missing Payload"))?;
+        let bom = xar.files.get("Bom").ok_or_else(|| PackageError::invalid_format("PKG", "missing Bom"))?;
+        let payload =
+            xar.files.get("Payload").ok_or_else(|| PackageError::invalid_format("PKG", "missing Payload"))?;
         (pkg_info, bom, payload)
     };
 
     let pkg_info_str = std::str::from_utf8(pkg_info_bytes)
         .map_err(|_| PackageError::invalid_format("PKG", "PackageInfo is not UTF-8"))?;
     crate::xml::validate_well_formed_xml(pkg_info_str, "pkg-info", "PKG")?;
-    let pkg_info_tag = extract_tag(pkg_info_str, "pkg-info").ok_or_else(|| {
-        PackageError::invalid_format("PKG", "PackageInfo missing <pkg-info> element")
-    })?;
+    let pkg_info_tag = extract_tag(pkg_info_str, "pkg-info")
+        .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing <pkg-info> element"))?;
     let identifier = crate::xml::unescape_xml(
         &extract_attr(pkg_info_tag, "identifier")
             .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing identifier"))?,
@@ -263,10 +226,8 @@ pub fn verify_pkg(bytes: &[u8]) -> Result<PkgInfo> {
             .ok_or_else(|| PackageError::invalid_format("PKG", "PackageInfo missing version"))?,
         "PKG",
     )?;
-    let install_location = crate::xml::unescape_xml(
-        &extract_attr(pkg_info_tag, "install-location").unwrap_or_default(),
-        "PKG",
-    )?;
+    let install_location =
+        crate::xml::unescape_xml(&extract_attr(pkg_info_tag, "install-location").unwrap_or_default(), "PKG")?;
 
     let payload_tree = decode_cpio_gzip(payload_bytes)?;
     let bom = verify_bom_against_tree(bom_bytes, &payload_tree)?;
@@ -284,9 +245,7 @@ pub fn verify_pkg(bytes: &[u8]) -> Result<PkgInfo> {
 
 fn validate_pkg_options(options: &PkgOptions) -> Result<()> {
     if options.identifier.trim().is_empty() {
-        return Err(PackageError::unsupported(
-            "PKG identifier must not be empty",
-        ));
+        return Err(PackageError::unsupported("PKG identifier must not be empty"));
     }
     crate::xml::validate_xml_chars(&options.identifier, "PKG identifier")?;
     if options.version.trim().is_empty() {
@@ -310,19 +269,9 @@ fn sanitize_component_name(identifier: &str) -> String {
     let last = identifier.rsplit('.').next().unwrap_or(identifier);
     let cleaned: String = last
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    if cleaned.is_empty() {
-        "Component".to_string()
-    } else {
-        cleaned
-    }
+    if cleaned.is_empty() { "Component".to_string() } else { cleaned }
 }
 
 fn extract_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
@@ -337,8 +286,7 @@ fn extract_attr(xml: &str, attr: &str) -> Option<String> {
     let mut offset = 0;
     while let Some(pos) = xml[offset..].find(&needle) {
         let abs = offset + pos;
-        let boundary_ok =
-            abs == 0 || matches!(xml.as_bytes()[abs - 1], b' ' | b'\t' | b'\n' | b'\r');
+        let boundary_ok = abs == 0 || matches!(xml.as_bytes()[abs - 1], b' ' | b'\t' | b'\n' | b'\r');
         if boundary_ok {
             let start = abs + needle.len();
             let end = xml[start..].find('"')? + start;

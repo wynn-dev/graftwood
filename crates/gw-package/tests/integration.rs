@@ -10,21 +10,16 @@ use gw_package::macho::{
     PLATFORM_IOS, PLATFORM_IOSSIMULATOR, PLATFORM_MACOS,
 };
 use gw_package::{
-    DEFAULT_TIMESTAMP, DmgOptions, DmgSigner, EntryKind, FileTree, IpaOptions, KolyHeader,
-    PackageError, PkgOptions, PkgSigner, TreeEntry, XarChecksum, ZipOptions, attach_dmg_signature,
-    create_dmg_bytes, create_dmg_file, create_ipa_bytes, create_ipa_file, create_pkg_bytes,
-    create_pkg_file, create_universal, create_zip_bytes, create_zip_file, extract_slice,
-    extract_zip_file, inspect_macho, read_zip, verify_dmg, verify_ipa, verify_pkg,
+    DEFAULT_TIMESTAMP, DmgOptions, DmgSigner, EntryKind, FileTree, IpaOptions, KolyHeader, PackageError,
+    PkgOptions, PkgSigner, TreeEntry, XarChecksum, ZipOptions, attach_dmg_signature, create_dmg_bytes,
+    create_dmg_file, create_ipa_bytes, create_ipa_file, create_pkg_bytes, create_pkg_file, create_universal,
+    create_zip_bytes, create_zip_file, extract_slice, extract_zip_file, inspect_macho, read_zip, verify_dmg,
+    verify_ipa, verify_pkg,
 };
 
 /// Build a valid minimal 64-bit little-endian thin Mach-O binary with an `LC_BUILD_VERSION`
 /// load command so tests exercise real Mach-O parsing without any Apple binaries in the repo.
-fn make_synthetic_macho(
-    cputype: u32,
-    cpusubtype: u32,
-    platform: u32,
-    payload_tag: &[u8],
-) -> Vec<u8> {
+fn make_synthetic_macho(cputype: u32, cpusubtype: u32, platform: u32, payload_tag: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
     // mach_header_64 (32 bytes)
     buf.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
@@ -88,18 +83,8 @@ fn build_macos_test_app(root: &Path) -> std::path::PathBuf {
     fs::set_permissions(&info_path, fs::Permissions::from_mode(0o644)).unwrap();
 
     // Universal binary main executable
-    let arm64 = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_MACOS,
-        b"mac-arm64",
-    );
-    let x86 = make_synthetic_macho(
-        CPU_TYPE_X86_64,
-        CPU_SUBTYPE_X86_64_ALL,
-        PLATFORM_MACOS,
-        b"mac-x86_64",
-    );
+    let arm64 = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_MACOS, b"mac-arm64");
+    let x86 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, PLATFORM_MACOS, b"mac-x86_64");
     let universal = create_universal(&[&arm64, &x86]).unwrap();
     let bin_path = macos.join("SampleMac");
     fs::write(&bin_path, &universal).unwrap();
@@ -163,12 +148,7 @@ fn build_ios_test_app(root: &Path) -> std::path::PathBuf {
 "#;
     fs::write(app.join("Info.plist"), info_plist).unwrap();
 
-    let ios_bin = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOS,
-        b"ios-arm64",
-    );
+    let ios_bin = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios-arm64");
     let exe_path = app.join("SampleIOS");
     fs::write(&exe_path, &ios_bin).unwrap();
     fs::set_permissions(&exe_path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -230,10 +210,7 @@ fn ipa_roundtrip_preserves_app_and_is_deterministic() {
     create_ipa_file(&app, &ipa2, &IpaOptions::default()).unwrap();
 
     assert_eq!(info.app_name, "SampleIOS.app");
-    assert_eq!(
-        info.bundle_identifier.as_deref(),
-        Some("org.graftwood.sampleios")
-    );
+    assert_eq!(info.bundle_identifier.as_deref(), Some("org.graftwood.sampleios"));
     assert_eq!(info.executable_name.as_deref(), Some("SampleIOS"));
 
     let b1 = fs::read(&ipa1).unwrap();
@@ -279,11 +256,7 @@ fn pkg_component_and_product_roundtrip_and_signer_hook() {
         fn certificates_der(&self) -> gw_package::Result<Vec<Vec<u8>>> {
             Ok(vec![b"MOCK-CERT-DER".to_vec()])
         }
-        fn sign_toc_digest(
-            &self,
-            toc_digest: &[u8],
-            _alg: XarChecksum,
-        ) -> gw_package::Result<Vec<u8>> {
+        fn sign_toc_digest(&self, toc_digest: &[u8], _alg: XarChecksum) -> gw_package::Result<Vec<u8>> {
             assert_eq!(toc_digest.len(), 32); // SHA-256 below
             let mut sig = b"MOCK-CMS:".to_vec();
             sig.extend_from_slice(toc_digest);
@@ -339,12 +312,7 @@ fn dmg_roundtrip_preserves_app_large_xattrs_and_signer_hooks() {
     // Test inline DmgSigner hook + Applications symlink
     struct MockDmgSigner;
     impl DmgSigner for MockDmgSigner {
-        fn sign_dmg(
-            &self,
-            data_fork: &[u8],
-            xml: &[u8],
-            koly: &KolyHeader,
-        ) -> gw_package::Result<Vec<u8>> {
+        fn sign_dmg(&self, data_fork: &[u8], xml: &[u8], koly: &KolyHeader) -> gw_package::Result<Vec<u8>> {
             assert_eq!(koly.data_fork_length, data_fork.len() as u64);
             assert_eq!(koly.xml_length, xml.len() as u64);
             Ok(b"INLINE-MOCK-SIG".to_vec())
@@ -355,9 +323,11 @@ fn dmg_roundtrip_preserves_app_large_xattrs_and_signer_hooks() {
     let signed_inline = create_dmg_bytes(&original_tree, &opts_apps, Some(&MockDmgSigner)).unwrap();
     let inline_info = verify_dmg(&signed_inline).unwrap();
     assert!(inline_info.has_code_signature);
-    assert!(inline_info.hfs.tree.entries.iter().any(|e| {
-        e.path == "Applications" && e.kind == EntryKind::Symlink("/Applications".to_string())
-    }));
+    assert!(
+        inline_info.hfs.tree.entries.iter().any(|e| {
+            e.path == "Applications" && e.kind == EntryKind::Symlink("/Applications".to_string())
+        })
+    );
 
     // Verify file-based helper works too
     let dmg_path = tmp.path().join("SampleMac.dmg");
@@ -398,25 +368,12 @@ fn multi_leaf_bom_and_hfsplus_catalog_btrees_verify() {
 
 #[test]
 fn universal_macho_create_inspect_extract_and_order_determinism() {
-    let arm64 = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_MACOS,
-        b"arm64-code",
-    );
-    let x86 = make_synthetic_macho(
-        CPU_TYPE_X86_64,
-        CPU_SUBTYPE_X86_64_ALL,
-        PLATFORM_MACOS,
-        b"x86-code",
-    );
+    let arm64 = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_MACOS, b"arm64-code");
+    let x86 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, PLATFORM_MACOS, b"x86-code");
 
     let u1 = create_universal(&[&arm64, &x86]).unwrap();
     let u2 = create_universal(&[&x86, &arm64]).unwrap();
-    assert_eq!(
-        u1, u2,
-        "universal binary must be deterministic regardless of input order"
-    );
+    assert_eq!(u1, u2, "universal binary must be deterministic regardless of input order");
 
     let info = inspect_macho(&u1).unwrap();
     assert!(info.is_universal);
@@ -463,11 +420,8 @@ fn broken_and_truncated_zip_is_refused() {
 fn broken_and_invalid_ipa_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let good_app = build_ios_test_app(tmp.path());
-    let good_ipa = create_ipa_bytes(
-        &FileTree::from_path(&good_app, true).unwrap(),
-        &IpaOptions::default(),
-    )
-    .unwrap();
+    let good_ipa =
+        create_ipa_bytes(&FileTree::from_path(&good_app, true).unwrap(), &IpaOptions::default()).unwrap();
 
     // Truncated IPA
     assert!(verify_ipa(&good_ipa[..good_ipa.len() / 2]).is_err());
@@ -476,30 +430,15 @@ fn broken_and_invalid_ipa_is_refused() {
     let mac_app = build_macos_test_app(tmp.path());
     let mac_tree = FileTree::from_path(&mac_app, true).unwrap();
     let err = create_ipa_bytes(&mac_tree, &IpaOptions::default()).unwrap_err();
-    assert!(
-        err.to_string().contains("Contents/Info.plist"),
-        "unexpected error: {err}"
-    );
+    assert!(err.to_string().contains("Contents/Info.plist"), "unexpected error: {err}");
 
     // Simulator binary inside iOS app rejected for IPA
     let mut sim_tree = FileTree::from_path(&good_app, true).unwrap();
-    let sim_bin = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOSSIMULATOR,
-        b"sim",
-    );
-    sim_tree
-        .entries
-        .iter_mut()
-        .find(|e| e.path == "SampleIOS.app/SampleIOS")
-        .unwrap()
-        .kind = EntryKind::File(sim_bin);
+    let sim_bin = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOSSIMULATOR, b"sim");
+    sim_tree.entries.iter_mut().find(|e| e.path == "SampleIOS.app/SampleIOS").unwrap().kind =
+        EntryKind::File(sim_bin);
     let err = create_ipa_bytes(&sim_tree, &IpaOptions::default()).unwrap_err();
-    assert!(
-        err.to_string().contains("simulator"),
-        "unexpected error: {err}"
-    );
+    assert!(err.to_string().contains("simulator"), "unexpected error: {err}");
 
     // ZIP without Payload/ rejected by verify_ipa
     let plain_zip = create_zip_bytes(&mac_tree, &ZipOptions::default()).unwrap();
@@ -594,12 +533,7 @@ fn broken_and_truncated_dmg_and_hfs_collision_are_refused() {
 #[test]
 fn broken_and_invalid_macho_is_refused() {
     let arm64 = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_MACOS, b"a");
-    let x86 = make_synthetic_macho(
-        CPU_TYPE_X86_64,
-        CPU_SUBTYPE_X86_64_ALL,
-        PLATFORM_MACOS,
-        b"x",
-    );
+    let x86 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, PLATFORM_MACOS, b"x");
     let universal = create_universal(&[&arm64, &x86]).unwrap();
 
     // Truncated thin and truncated universal
@@ -619,27 +553,18 @@ fn broken_and_invalid_macho_is_refused() {
 
     // Mixing iOS device + iOS simulator slices refused
     let ios_dev = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"dev");
-    let ios_sim = make_synthetic_macho(
-        CPU_TYPE_X86_64,
-        CPU_SUBTYPE_X86_64_ALL,
-        PLATFORM_IOSSIMULATOR,
-        b"sim",
-    );
+    let ios_sim =
+        make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, PLATFORM_IOSSIMULATOR, b"sim");
     let err = create_universal(&[&ios_dev, &ios_sim]).unwrap_err();
-    assert!(
-        err.to_string().contains("simulator"),
-        "unexpected error: {err}"
-    );
+    assert!(err.to_string().contains("simulator"), "unexpected error: {err}");
 }
 
 #[test]
 fn unsupported_special_file_fifo_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let fifo = tmp.path().join("pipe");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo available on Linux/macOS");
+    let status =
+        std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo available on Linux/macOS");
     assert!(status.success());
 
     let err = FileTree::from_path(tmp.path(), false).unwrap_err();
@@ -793,23 +718,11 @@ fn zip_extraction_does_not_follow_existing_symlinks_or_conflicting_tree() {
         ],
     };
     let zip1 = tmp.path().join("replace_link.zip");
-    fs::write(
-        &zip1,
-        create_zip_bytes(&tree1, &ZipOptions::default()).unwrap(),
-    )
-    .unwrap();
+    fs::write(&zip1, create_zip_bytes(&tree1, &ZipOptions::default()).unwrap()).unwrap();
     extract_zip_file(&zip1, &dest1).unwrap();
     assert_eq!(fs::read(&outside_file).unwrap(), b"untouched");
-    assert_eq!(
-        fs::read(dest1.join("App/data.txt")).unwrap(),
-        b"new-content"
-    );
-    assert!(
-        !fs::symlink_metadata(dest1.join("App/data.txt"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert_eq!(fs::read(dest1.join("App/data.txt")).unwrap(), b"new-content");
+    assert!(!fs::symlink_metadata(dest1.join("App/data.txt")).unwrap().file_type().is_symlink());
 
     // Case 2: a symlinked parent directory in destination must be refused, never traversed.
     let dest2 = tmp.path().join("dest2");
@@ -839,11 +752,7 @@ fn zip_extraction_does_not_follow_existing_symlinks_or_conflicting_tree() {
         ],
     };
     let zip2 = tmp.path().join("link_parent.zip");
-    fs::write(
-        &zip2,
-        create_zip_bytes(&tree2, &ZipOptions::default()).unwrap(),
-    )
-    .unwrap();
+    fs::write(&zip2, create_zip_bytes(&tree2, &ZipOptions::default()).unwrap()).unwrap();
     assert!(extract_zip_file(&zip2, &dest2).is_err());
     assert!(!outside_dir.join("pwn.txt").exists());
 
@@ -936,36 +845,17 @@ fn truncated_macho_segment_and_incompatible_slices_are_refused() {
     assert!(create_universal(&[&obj_x86, &exe_arm]).is_err());
 
     // M4: combining macOS x86_64 + iOS arm64 executables must fail
-    let mac_x86 = make_synthetic_macho(
-        CPU_TYPE_X86_64,
-        CPU_SUBTYPE_X86_64_ALL,
-        PLATFORM_MACOS,
-        b"mac",
-    );
+    let mac_x86 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, PLATFORM_MACOS, b"mac");
     let ios_arm = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios");
     assert!(create_universal(&[&mac_x86, &ios_arm]).is_err());
 }
 
 #[test]
 fn ipa_parses_bplist_and_xml_entities_and_validates_all_macho_binaries() {
-    let ios_exe = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOS,
-        b"ios-exe",
-    );
-    let mac_exe = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_MACOS,
-        b"mac-exe",
-    );
-    let sim_exe = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOSSIMULATOR,
-        b"sim-exe",
-    );
+    let ios_exe = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios-exe");
+    let mac_exe = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_MACOS, b"mac-exe");
+    let sim_exe =
+        make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOSSIMULATOR, b"sim-exe");
     let ios_dylib = make_synthetic_macho_with_filetype(
         CPU_TYPE_ARM64,
         CPU_SUBTYPE_ARM64_ALL,
@@ -975,10 +865,8 @@ fn ipa_parses_bplist_and_xml_entities_and_validates_all_macho_binaries() {
     );
 
     // M5: valid bplist00 with existing executable succeeds, missing executable fails.
-    let bplist = make_bplist00_dict(&[
-        ("CFBundleIdentifier", "org.graftwood.bplist"),
-        ("CFBundleExecutable", "Demo"),
-    ]);
+    let bplist =
+        make_bplist00_dict(&[("CFBundleIdentifier", "org.graftwood.bplist"), ("CFBundleExecutable", "Demo")]);
     let bplist_ok_tree = FileTree {
         entries: vec![
             TreeEntry {
@@ -1004,10 +892,7 @@ fn ipa_parses_bplist_and_xml_entities_and_validates_all_macho_binaries() {
     let ipa = create_ipa_bytes(&bplist_ok_tree, &IpaOptions::default()).unwrap();
     let info = verify_ipa(&ipa).unwrap();
     assert_eq!(info.executable_name.as_deref(), Some("Demo"));
-    assert_eq!(
-        info.bundle_identifier.as_deref(),
-        Some("org.graftwood.bplist")
-    );
+    assert_eq!(info.bundle_identifier.as_deref(), Some("org.graftwood.bplist"));
 
     let bplist_missing_exe = FileTree {
         entries: vec![
@@ -1131,9 +1016,7 @@ fn ipa_parses_bplist_and_xml_entities_and_validates_all_macho_binaries() {
         kind: EntryKind::File(sim_exe),
         xattrs: BTreeMap::new(),
     });
-    embedded_sim
-        .entries
-        .sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    embedded_sim.entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     assert!(create_ipa_bytes(&embedded_sim, &IpaOptions::default()).is_err());
 }
 
@@ -1153,11 +1036,7 @@ fn zip_preserves_readonly_xattrs_zero_mode_and_validates_macosx_and_lfh() {
         }],
     };
     let ro_zip = tmp.path().join("ro.zip");
-    fs::write(
-        &ro_zip,
-        create_zip_bytes(&ro_tree, &ZipOptions::default()).unwrap(),
-    )
-    .unwrap();
+    fs::write(&ro_zip, create_zip_bytes(&ro_tree, &ZipOptions::default()).unwrap()).unwrap();
     let ro_out = tmp.path().join("ro_out");
     extract_zip_file(&ro_zip, &ro_out).unwrap();
     let roundtrip_ro = FileTree::from_path(&ro_out.join("readonly.txt"), true).unwrap();
@@ -1244,14 +1123,9 @@ fn dmg_detects_combining_mark_collision_preserves_distinct_xattrs_and_checks_xml
         },
     ];
     comb_entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-    let comb_tree = FileTree {
-        entries: comb_entries,
-    };
+    let comb_tree = FileTree { entries: comb_entries };
     let err = create_dmg_bytes(&comb_tree, &DmgOptions::new("Comb"), None).unwrap_err();
-    assert!(
-        err.to_string().contains("collision"),
-        "expected HFS+ collision error, got: {err}"
-    );
+    assert!(err.to_string().contains("collision"), "expected HFS+ collision error, got: {err}");
 
     // M13: distinct NFC vs NFD extended attribute names survive DMG round-trip without colliding.
     let mut xattrs = BTreeMap::new();
@@ -1272,10 +1146,8 @@ fn dmg_detects_combining_mark_collision_preserves_distinct_xattrs_and_checks_xml
     // M14: corrupting </plist> to </plisX> in UDIF XML must be refused by verify_dmg.
     let mut bad_xml_dmg = dmg;
     let needle = b"</plist>";
-    let pos = bad_xml_dmg
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .expect("UDIF XML contains </plist>");
+    let pos =
+        bad_xml_dmg.windows(needle.len()).position(|w| w == needle).expect("UDIF XML contains </plist>");
     bad_xml_dmg[pos + 6] = b'X'; // </plisX>
     assert!(verify_dmg(&bad_xml_dmg).is_err());
 }
@@ -1306,9 +1178,7 @@ fn pkg_rejects_appledouble_collision_mismatched_bom_and_invalid_xml_chars() {
         },
     ];
     dup_entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-    let dup_tree = FileTree {
-        entries: dup_entries,
-    };
+    let dup_tree = FileTree { entries: dup_entries };
     let opts = PkgOptions::new("org.graftwood.dup", "1.0", "/Applications");
     assert!(create_pkg_bytes(&dup_tree, &opts, None).is_err());
 
@@ -1334,10 +1204,7 @@ fn pkg_rejects_appledouble_collision_mismatched_bom_and_invalid_xml_chars() {
     let bom_b = build_bom(&tree_b, DEFAULT_TIMESTAMP).unwrap();
     let swapped_xar = gw_package::xar::write_xar(
         &[
-            gw_package::xar::XarNode::File {
-                name: "Bom".to_string(),
-                data: bom_b,
-            },
+            gw_package::xar::XarNode::File { name: "Bom".to_string(), data: bom_b },
             gw_package::xar::XarNode::File {
                 name: "PackageInfo".to_string(),
                 data: xar_a.files["PackageInfo"].clone(),
@@ -1411,11 +1278,7 @@ fn trailing_slash_symlink_destination_is_refused_during_zip_extraction() {
         }],
     };
     let zip_path = tmp.path().join("z.zip");
-    fs::write(
-        &zip_path,
-        create_zip_bytes(&tree, &ZipOptions::default()).unwrap(),
-    )
-    .unwrap();
+    fs::write(&zip_path, create_zip_bytes(&tree, &ZipOptions::default()).unwrap()).unwrap();
 
     // Trailing slash on symlink destination (e.g. `out/` or `out/.`) must still be rejected.
     let trailing_slash = std::path::PathBuf::from(format!("{}/", out_link.display()));
@@ -1483,12 +1346,7 @@ fn macho_zero_offset_nonempty_section_and_legacy_intel_simulator_are_handled() {
     bad_sec.extend_from_slice(&[0u8; 12]); // reserved1..3
     bad_sec.resize(4096, 0);
 
-    let good_x86 = make_synthetic_macho(
-        CPU_TYPE_X86_64,
-        CPU_SUBTYPE_X86_64_ALL,
-        PLATFORM_MACOS,
-        b"x86",
-    );
+    let good_x86 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, PLATFORM_MACOS, b"x86");
     assert!(inspect_macho(&bad_sec).is_err());
     assert!(create_universal(&[&bad_sec, &good_x86]).is_err());
 
@@ -1511,18 +1369,9 @@ fn macho_zero_offset_nonempty_section_and_legacy_intel_simulator_are_handled() {
     let info = inspect_macho(&legacy_intel_sim).unwrap();
     assert_eq!(info.slices[0].platform, Some(PLATFORM_IOSSIMULATOR));
 
-    let arm64_ios_dev = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOS,
-        b"ios-dev",
-    );
-    let arm64_ios_sim = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOSSIMULATOR,
-        b"ios-sim",
-    );
+    let arm64_ios_dev = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios-dev");
+    let arm64_ios_sim =
+        make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOSSIMULATOR, b"ios-sim");
     // Mixing legacy Intel simulator + arm64 device fails; joining two simulator slices succeeds.
     assert!(create_universal(&[&arm64_ios_dev, &legacy_intel_sim]).is_err());
     assert!(create_universal(&[&arm64_ios_sim, &legacy_intel_sim]).is_ok());
@@ -1558,12 +1407,7 @@ fn macho_zero_offset_nonempty_section_and_legacy_intel_simulator_are_handled() {
 
 #[test]
 fn ipa_handles_xml_comments_corrupt_bplist_refs_4byte_macho_and_java_class_assets() {
-    let ios_exe = make_synthetic_macho(
-        CPU_TYPE_ARM64,
-        CPU_SUBTYPE_ARM64_ALL,
-        PLATFORM_IOS,
-        b"ios-exe",
-    );
+    let ios_exe = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios-exe");
 
     // M21: commented-out <dict> must be ignored; real <dict> points to Missing -> rejected.
     let commented_plist = b"<plist version=\"1.0\"><!--<dict><key>CFBundleExecutable</key><string>Demo</string></dict>--><dict><key>CFBundleExecutable</key><string>Missing</string></dict></plist>";
@@ -1594,41 +1438,25 @@ fn ipa_handles_xml_comments_corrupt_bplist_refs_4byte_macho_and_java_class_asset
     // M21: root <array> wrapping a <dict> must be rejected.
     let array_root_plist = b"<plist version=\"1.0\"><array><dict><key>CFBundleExecutable</key><string>Demo</string></dict></array></plist>";
     let mut array_tree = commented_tree.clone();
-    array_tree
-        .entries
-        .iter_mut()
-        .find(|e| e.path == "Test.app/Info.plist")
-        .unwrap()
-        .kind = EntryKind::File(array_root_plist.to_vec());
+    array_tree.entries.iter_mut().find(|e| e.path == "Test.app/Info.plist").unwrap().kind =
+        EntryKind::File(array_root_plist.to_vec());
     assert!(create_ipa_bytes(&array_tree, &IpaOptions::default()).is_err());
 
     // M21: valid comment between <key> and <string> must succeed.
     let comment_between_plist = b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><!-- main binary --><string>Demo</string></dict></plist>";
     let mut comment_ok_tree = commented_tree.clone();
-    comment_ok_tree
-        .entries
-        .iter_mut()
-        .find(|e| e.path == "Test.app/Info.plist")
-        .unwrap()
-        .kind = EntryKind::File(comment_between_plist.to_vec());
+    comment_ok_tree.entries.iter_mut().find(|e| e.path == "Test.app/Info.plist").unwrap().kind =
+        EntryKind::File(comment_between_plist.to_vec());
     let ok_ipa = create_ipa_bytes(&comment_ok_tree, &IpaOptions::default()).unwrap();
-    assert_eq!(
-        verify_ipa(&ok_ipa).unwrap().executable_name.as_deref(),
-        Some("Demo")
-    );
+    assert_eq!(verify_ipa(&ok_ipa).unwrap().executable_name.as_deref(), Some("Demo"));
 
     // M22: broken bplist00 object reference on an unrelated key (CFBundleVersion) must fail.
-    let mut bad_bplist =
-        make_bplist00_dict(&[("CFBundleExecutable", "Demo"), ("CFBundleVersion", "1")]);
+    let mut bad_bplist = make_bplist00_dict(&[("CFBundleExecutable", "Demo"), ("CFBundleVersion", "1")]);
     // Root dict at byte 8: [0xD2, key0=1, key1=2, val0=3, val1=4]; corrupt val1 at index 12 to 255.
     bad_bplist[12] = 255;
     let mut bad_bplist_tree = commented_tree.clone();
-    bad_bplist_tree
-        .entries
-        .iter_mut()
-        .find(|e| e.path == "Test.app/Info.plist")
-        .unwrap()
-        .kind = EntryKind::File(bad_bplist);
+    bad_bplist_tree.entries.iter_mut().find(|e| e.path == "Test.app/Info.plist").unwrap().kind =
+        EntryKind::File(bad_bplist);
     assert!(create_ipa_bytes(&bad_bplist_tree, &IpaOptions::default()).is_err());
 
     // M23: 4-byte truncated Mach-O inside Frameworks/F.framework/F must be refused.
@@ -1651,9 +1479,7 @@ fn ipa_handles_xml_comments_corrupt_bplist_refs_4byte_macho_and_java_class_asset
         kind: EntryKind::File(MH_MAGIC_64.to_le_bytes().to_vec()),
         xattrs: BTreeMap::new(),
     });
-    trunc_fw
-        .entries
-        .sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    trunc_fw.entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     assert!(create_ipa_bytes(&trunc_fw, &IpaOptions::default()).is_err());
 
     // M24: Java 8 .class resource (CAFEBABE + version 52.0) must NOT be misclassified as universal Mach-O.
@@ -1665,9 +1491,7 @@ fn ipa_handles_xml_comments_corrupt_bplist_refs_4byte_macho_and_java_class_asset
         kind: EntryKind::File(java8_class),
         xattrs: BTreeMap::new(),
     });
-    java_asset_tree
-        .entries
-        .sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    java_asset_tree.entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     let asset_ipa = create_ipa_bytes(&java_asset_tree, &IpaOptions::default()).unwrap();
     assert!(verify_ipa(&asset_ipa).is_ok());
 }
@@ -1690,14 +1514,9 @@ fn dmg_hfs_u20d0_collision_xml_decl_dup_attrs_and_pkg_raw_appledouble_without_xa
         },
     ];
     u20d0_entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-    let u20d0_tree = FileTree {
-        entries: u20d0_entries,
-    };
+    let u20d0_tree = FileTree { entries: u20d0_entries };
     let err = create_dmg_bytes(&u20d0_tree, &DmgOptions::new("U20D0"), None).unwrap_err();
-    assert!(
-        err.to_string().contains("collision"),
-        "expected HFS+ collision error, got: {err}"
-    );
+    assert!(err.to_string().contains("collision"), "expected HFS+ collision error, got: {err}");
 
     // M26: malformed XML declaration (`<?xml versioX=`) in DMG UDIF XML must fail verify_dmg.
     let single = FileTree {
@@ -1776,9 +1595,7 @@ fn dmg_hfs_u20d0_collision_xml_decl_dup_attrs_and_pkg_raw_appledouble_without_xa
         },
     ];
     raw_ad_entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-    let raw_ad_tree = FileTree {
-        entries: raw_ad_entries,
-    };
+    let raw_ad_tree = FileTree { entries: raw_ad_entries };
     let mut no_xattr_opts = PkgOptions::new("org.graftwood.rawad", "1.0", "/Applications");
     no_xattr_opts.preserve_xattrs = false;
     assert!(create_pkg_bytes(&raw_ad_tree, &no_xattr_opts, None).is_err());

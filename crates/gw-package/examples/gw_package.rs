@@ -4,9 +4,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gw_package::{
-    DmgOptions, IpaOptions, PkgOptions, ZipOptions, create_dmg_file, create_ipa_file,
-    create_pkg_file, create_universal_file, create_zip_file, extract_zip_file, inspect_macho,
-    verify_dmg, verify_ipa, verify_pkg,
+    DmgOptions, IpaOptions, PkgOptions, ZipOptions, create_dmg_file, create_ipa_file, create_pkg_file,
+    create_universal_file, create_zip_file, extract_zip_file, inspect_macho, verify_dmg, verify_ipa,
+    verify_pkg,
 };
 
 fn usage() -> &'static str {
@@ -36,37 +36,25 @@ fn run() -> Result<(), String> {
                 return Err(usage().to_string());
             }
             let include_root = !args.iter().any(|a| a == "--no-root");
-            create_zip_file(
-                Path::new(&args[1]),
-                Path::new(&args[2]),
-                include_root,
-                &ZipOptions::default(),
-            )
-            .map_err(|e| e.to_string())?;
+            create_zip_file(Path::new(&args[1]), Path::new(&args[2]), include_root, &ZipOptions::default())
+                .map_err(|e| e.to_string())?;
             println!("wrote ZIP {}", args[2]);
         }
         "unzip" => {
             if args.len() != 3 {
                 return Err(usage().to_string());
             }
-            let tree = extract_zip_file(Path::new(&args[1]), Path::new(&args[2]))
-                .map_err(|e| e.to_string())?;
+            let tree =
+                extract_zip_file(Path::new(&args[1]), Path::new(&args[2])).map_err(|e| e.to_string())?;
             println!("extracted {} entries to {}", tree.entries.len(), args[2]);
         }
         "ipa" => {
             if args.len() != 3 {
                 return Err(usage().to_string());
             }
-            let info = create_ipa_file(
-                Path::new(&args[1]),
-                Path::new(&args[2]),
-                &IpaOptions::default(),
-            )
-            .map_err(|e| e.to_string())?;
-            println!(
-                "wrote IPA {} (app={}, entries={})",
-                args[2], info.app_name, info.entry_count
-            );
+            let info = create_ipa_file(Path::new(&args[1]), Path::new(&args[2]), &IpaOptions::default())
+                .map_err(|e| e.to_string())?;
+            println!("wrote IPA {} (app={}, entries={})", args[2], info.app_name, info.entry_count);
         }
         "verify-ipa" => {
             if args.len() != 2 {
@@ -103,14 +91,8 @@ fn run() -> Result<(), String> {
             }
             let mut opts = DmgOptions::new(volume_name.unwrap_or_else(|| "Graftwood".to_string()));
             opts.include_applications_symlink = include_apps;
-            create_dmg_file(
-                Path::new(&args[1]),
-                Path::new(&args[2]),
-                include_root,
-                &opts,
-                None,
-            )
-            .map_err(|e| e.to_string())?;
+            create_dmg_file(Path::new(&args[1]), Path::new(&args[2]), include_root, &opts, None)
+                .map_err(|e| e.to_string())?;
             println!("wrote DMG {}", args[2]);
         }
         "verify-dmg" => {
@@ -121,10 +103,7 @@ fn run() -> Result<(), String> {
             let info = verify_dmg(&bytes).map_err(|e| e.to_string())?;
             println!(
                 "ok DMG: volume={} files={} folders={} signed={}",
-                info.hfs.volume_name,
-                info.hfs.file_count,
-                info.hfs.folder_count,
-                info.has_code_signature
+                info.hfs.volume_name, info.hfs.file_count, info.hfs.folder_count, info.has_code_signature
             );
         }
         "pkg" => {
@@ -169,14 +148,8 @@ fn run() -> Result<(), String> {
                 install_loc,
             );
             opts.product_title = product_title;
-            create_pkg_file(
-                Path::new(&args[1]),
-                Path::new(&args[2]),
-                include_root,
-                &opts,
-                None,
-            )
-            .map_err(|e| e.to_string())?;
+            create_pkg_file(Path::new(&args[1]), Path::new(&args[2]), include_root, &opts, None)
+                .map_err(|e| e.to_string())?;
             println!("wrote PKG {}", args[2]);
         }
         "verify-pkg" => {
@@ -211,11 +184,7 @@ fn run() -> Result<(), String> {
             let bytes = fs::read(&args[1]).map_err(|e| e.to_string())?;
             let info = inspect_macho(&bytes).map_err(|e| e.to_string())?;
             let archs: Vec<String> = info.slices.iter().map(|s| s.arch_name()).collect();
-            let kind = if info.is_universal {
-                "universal"
-            } else {
-                "thin"
-            };
+            let kind = if info.is_universal { "universal" } else { "thin" };
             println!("{kind} Mach-O: {}", archs.join(" "));
         }
         other => return Err(format!("unknown subcommand: {other}\n\n{}", usage())),

@@ -42,9 +42,7 @@ pub fn encode_appledouble(xattrs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>>
             resource_fork = value.as_slice();
         } else {
             if name.is_empty() || name.contains('\0') {
-                return Err(PackageError::unsupported(format!(
-                    "invalid extended attribute name: {name:?}"
-                )));
+                return Err(PackageError::unsupported(format!("invalid extended attribute name: {name:?}")));
             }
             if name.len() > MAX_XATTR_NAME_LEN {
                 return Err(PackageError::unsupported(format!(
@@ -65,9 +63,7 @@ pub fn encode_appledouble(xattrs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>>
 
     if !inline_attrs.is_empty() {
         if inline_attrs.len() > u16::MAX as usize {
-            return Err(PackageError::unsupported(
-                "too many extended attributes for AppleDouble",
-            ));
+            return Err(PackageError::unsupported("too many extended attributes for AppleDouble"));
         }
 
         // Compute table size of attr entries (each 4-byte aligned).
@@ -80,13 +76,11 @@ pub fn encode_appledouble(xattrs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>>
 
         let data_start = ATTR_HEADER_OFFSET + ATTR_HEADER_SIZE + entries_table_len;
         let data_length: usize = inline_attrs.iter().map(|(_, v)| v.len()).sum();
-        let total_size = data_start.checked_add(data_length).ok_or_else(|| {
-            PackageError::unsupported("AppleDouble extended attributes size overflow")
-        })?;
+        let total_size = data_start
+            .checked_add(data_length)
+            .ok_or_else(|| PackageError::unsupported("AppleDouble extended attributes size overflow"))?;
         if total_size > u32::MAX as usize {
-            return Err(PackageError::unsupported(
-                "AppleDouble extended attributes exceed 4 GiB limit",
-            ));
+            return Err(PackageError::unsupported("AppleDouble extended attributes exceed 4 GiB limit"));
         }
 
         // Build ATTR header (36 bytes) + attr entries + attr data.
@@ -130,9 +124,7 @@ pub fn encode_appledouble(xattrs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>>
     if rsrc_offset.checked_add(resource_fork.len()).is_none()
         || rsrc_offset + resource_fork.len() > u32::MAX as usize
     {
-        return Err(PackageError::unsupported(
-            "AppleDouble file exceeds 4 GiB limit",
-        ));
+        return Err(PackageError::unsupported("AppleDouble file exceeds 4 GiB limit"));
     }
 
     let mut out = Vec::with_capacity(rsrc_offset + resource_fork.len());
@@ -163,17 +155,11 @@ pub fn encode_appledouble(xattrs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>>
 /// Decode a macOS AppleDouble v2 (`._`) byte stream back into extended attributes.
 pub fn decode_appledouble(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     if bytes.len() < 26 {
-        return Err(PackageError::invalid_format(
-            "AppleDouble",
-            "truncated header (fewer than 26 bytes)",
-        ));
+        return Err(PackageError::invalid_format("AppleDouble", "truncated header (fewer than 26 bytes)"));
     }
     let magic = read_u32_be(bytes, 0)?;
     if magic != APPLEDOUBLE_MAGIC {
-        return Err(PackageError::invalid_format(
-            "AppleDouble",
-            format!("bad magic 0x{magic:08x}"),
-        ));
+        return Err(PackageError::invalid_format("AppleDouble", format!("bad magic 0x{magic:08x}")));
     }
     let version = read_u32_be(bytes, 4)?;
     if version != APPLEDOUBLE_VERSION {
@@ -183,17 +169,15 @@ pub fn decode_appledouble(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         ));
     }
     let num_entries = read_u16_be(bytes, 24)? as usize;
-    let table_end =
-        26usize
-            .checked_add(num_entries.checked_mul(12).ok_or_else(|| {
-                PackageError::invalid_format("AppleDouble", "entry count overflow")
-            })?)
-            .ok_or_else(|| PackageError::invalid_format("AppleDouble", "header overflow"))?;
+    let table_end = 26usize
+        .checked_add(
+            num_entries
+                .checked_mul(12)
+                .ok_or_else(|| PackageError::invalid_format("AppleDouble", "entry count overflow"))?,
+        )
+        .ok_or_else(|| PackageError::invalid_format("AppleDouble", "header overflow"))?;
     if table_end > bytes.len() {
-        return Err(PackageError::invalid_format(
-            "AppleDouble",
-            "truncated entry descriptor table",
-        ));
+        return Err(PackageError::invalid_format("AppleDouble", "truncated entry descriptor table"));
     }
 
     let mut xattrs = BTreeMap::new();
@@ -202,9 +186,9 @@ pub fn decode_appledouble(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         let entry_id = read_u32_be(bytes, off)?;
         let entry_offset = read_u32_be(bytes, off + 4)? as usize;
         let entry_len = read_u32_be(bytes, off + 8)? as usize;
-        let entry_end = entry_offset.checked_add(entry_len).ok_or_else(|| {
-            PackageError::invalid_format("AppleDouble", "entry offset/length overflow")
-        })?;
+        let entry_end = entry_offset
+            .checked_add(entry_len)
+            .ok_or_else(|| PackageError::invalid_format("AppleDouble", "entry offset/length overflow"))?;
         if entry_end > bytes.len() {
             return Err(PackageError::invalid_format(
                 "AppleDouble",
@@ -213,10 +197,7 @@ pub fn decode_appledouble(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         }
 
         if entry_id == ENTRY_ID_RESOURCE_FORK && entry_len > 0 {
-            xattrs.insert(
-                "com.apple.ResourceFork".to_string(),
-                bytes[entry_offset..entry_end].to_vec(),
-            );
+            xattrs.insert("com.apple.ResourceFork".to_string(), bytes[entry_offset..entry_end].to_vec());
         } else if entry_id == ENTRY_ID_FINDER_INFO && entry_len >= FINDER_INFO_SIZE {
             let fi = &bytes[entry_offset..entry_offset + FINDER_INFO_SIZE];
             if fi.iter().any(|&b| b != 0) {
@@ -252,10 +233,7 @@ pub fn decode_appledouble(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
                     let mut cur = attr_off + ATTR_HEADER_SIZE;
                     for _ in 0..num_attrs {
                         if cur + 11 > bytes.len() {
-                            return Err(PackageError::invalid_format(
-                                "AppleDouble",
-                                "truncated ATTR entry",
-                            ));
+                            return Err(PackageError::invalid_format("AppleDouble", "truncated ATTR entry"));
                         }
                         let val_off = read_u32_be(bytes, cur)? as usize;
                         let val_len = read_u32_be(bytes, cur + 4)? as usize;
@@ -268,10 +246,7 @@ pub fn decode_appledouble(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
                         }
                         let name_raw = &bytes[cur + 11..cur + 11 + namelen];
                         let name_bytes = name_raw.strip_suffix(&[0]).ok_or_else(|| {
-                            PackageError::invalid_format(
-                                "AppleDouble",
-                                "ATTR name missing NUL terminator",
-                            )
+                            PackageError::invalid_format("AppleDouble", "ATTR name missing NUL terminator")
                         })?;
                         let name = std::str::from_utf8(name_bytes).map_err(|_| {
                             PackageError::invalid_format("AppleDouble", "non-UTF-8 ATTR name")
@@ -301,15 +276,13 @@ fn align4(n: usize) -> usize {
 }
 
 fn read_u32_be(buf: &[u8], off: usize) -> Result<u32> {
-    let slice = buf
-        .get(off..off + 4)
-        .ok_or_else(|| PackageError::invalid_format("AppleDouble", "unexpected EOF"))?;
+    let slice =
+        buf.get(off..off + 4).ok_or_else(|| PackageError::invalid_format("AppleDouble", "unexpected EOF"))?;
     Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn read_u16_be(buf: &[u8], off: usize) -> Result<u16> {
-    let slice = buf
-        .get(off..off + 2)
-        .ok_or_else(|| PackageError::invalid_format("AppleDouble", "unexpected EOF"))?;
+    let slice =
+        buf.get(off..off + 2).ok_or_else(|| PackageError::invalid_format("AppleDouble", "unexpected EOF"))?;
     Ok(u16::from_be_bytes([slice[0], slice[1]]))
 }

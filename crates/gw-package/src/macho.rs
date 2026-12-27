@@ -126,9 +126,7 @@ pub struct MachOInfo {
 /// Inspect a Mach-O binary (thin or universal) and validate its structure and slice bounds.
 pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
     if bytes.len() < 4 {
-        return Err(PackageError::invalid_macho(
-            "file too short to contain Mach-O magic",
-        ));
+        return Err(PackageError::invalid_macho("file too short to contain Mach-O magic"));
     }
     let magic_be = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let magic_le = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -151,9 +149,7 @@ pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
             .checked_add(nfat * entry_size)
             .ok_or_else(|| PackageError::invalid_macho("fat header size overflow"))?;
         if header_end > bytes.len() {
-            return Err(PackageError::invalid_macho(
-                "truncated fat architecture table",
-            ));
+            return Err(PackageError::invalid_macho("truncated fat architecture table"));
         }
 
         let mut slices = Vec::with_capacity(nfat);
@@ -163,11 +159,7 @@ pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
             let cputype = read_u32_be(bytes, off)?;
             let cpusubtype = read_u32_be(bytes, off + 4)?;
             let (slice_off, slice_size, align) = if is_fat64 {
-                (
-                    read_u64_be(bytes, off + 8)?,
-                    read_u64_be(bytes, off + 16)?,
-                    read_u32_be(bytes, off + 24)?,
-                )
+                (read_u64_be(bytes, off + 8)?, read_u64_be(bytes, off + 16)?, read_u32_be(bytes, off + 24)?)
             } else {
                 (
                     u64::from(read_u32_be(bytes, off + 8)?),
@@ -177,9 +169,7 @@ pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
             };
 
             if align > 30 {
-                return Err(PackageError::invalid_macho(format!(
-                    "unreasonable slice alignment 2^{align}"
-                )));
+                return Err(PackageError::invalid_macho(format!("unreasonable slice alignment 2^{align}")));
             }
             let align_bytes = 1u64 << align;
             if slice_off % align_bytes != 0 {
@@ -188,9 +178,7 @@ pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
                 )));
             }
             if slice_off < header_end as u64 {
-                return Err(PackageError::invalid_macho(format!(
-                    "slice {i} overlaps fat header"
-                )));
+                return Err(PackageError::invalid_macho(format!("slice {i} overlaps fat header")));
             }
             let slice_end = slice_off
                 .checked_add(slice_size)
@@ -222,20 +210,12 @@ pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
         }
 
         validate_slice_compatibility(&slices)?;
-        Ok(MachOInfo {
-            is_universal: true,
-            slices,
-        })
+        Ok(MachOInfo { is_universal: true, slices })
     } else if matches!(magic_le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64) {
         let info = parse_thin_macho(bytes)?;
-        Ok(MachOInfo {
-            is_universal: false,
-            slices: vec![info],
-        })
+        Ok(MachOInfo { is_universal: false, slices: vec![info] })
     } else {
-        Err(PackageError::invalid_macho(format!(
-            "unrecognized magic 0x{magic_be:08x}"
-        )))
+        Err(PackageError::invalid_macho(format!("unrecognized magic 0x{magic_be:08x}")))
     }
 }
 
@@ -247,9 +227,7 @@ pub fn inspect_macho(bytes: &[u8]) -> Result<MachOInfo> {
 /// and aligned to Apple's page requirements (16 KiB for arm64, 4 KiB for x86_64).
 pub fn create_universal(inputs: &[&[u8]]) -> Result<Vec<u8>> {
     if inputs.is_empty() {
-        return Err(PackageError::invalid_macho(
-            "at least one Mach-O input is required",
-        ));
+        return Err(PackageError::invalid_macho("at least one Mach-O input is required"));
     }
 
     let mut slices: Vec<(MachOSliceInfo, Vec<u8>)> = Vec::new();
@@ -354,8 +332,8 @@ pub fn create_universal(inputs: &[&[u8]]) -> Result<Vec<u8>> {
 pub fn create_universal_file(inputs: &[&Path], output: &Path) -> Result<MachOInfo> {
     let mut buffers = Vec::with_capacity(inputs.len());
     for path in inputs {
-        let data = fs::read(path)
-            .map_err(|e| PackageError::io(format!("read Mach-O {}", path.display()), e))?;
+        let data =
+            fs::read(path).map_err(|e| PackageError::io(format!("read Mach-O {}", path.display()), e))?;
         buffers.push(data);
     }
     let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
@@ -392,11 +370,7 @@ pub fn extract_slice(bytes: &[u8], arch: &str) -> Result<Vec<u8>> {
     }
     Err(PackageError::invalid_macho(format!(
         "architecture '{arch}' not found (available: {})",
-        info.slices
-            .iter()
-            .map(MachOSliceInfo::arch_name)
-            .collect::<Vec<_>>()
-            .join(", ")
+        info.slices.iter().map(MachOSliceInfo::arch_name).collect::<Vec<_>>().join(", ")
     )))
 }
 
@@ -411,25 +385,17 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
         MH_CIGAM => (false, false),
         MH_CIGAM_64 => (true, false),
         _ => {
-            return Err(PackageError::invalid_macho(format!(
-                "invalid thin Mach-O magic 0x{magic_le:08x}"
-            )));
+            return Err(PackageError::invalid_macho(format!("invalid thin Mach-O magic 0x{magic_le:08x}")));
         }
     };
     let header_size = if is_64 { 32 } else { 28 };
     if bytes.len() < header_size {
-        return Err(PackageError::invalid_macho(
-            "truncated 64-bit thin Mach-O header",
-        ));
+        return Err(PackageError::invalid_macho("truncated 64-bit thin Mach-O header"));
     }
 
     let read32 = |off: usize| -> u32 {
         let b = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
-        if little_endian {
-            u32::from_le_bytes(b)
-        } else {
-            u32::from_be_bytes(b)
-        }
+        if little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
     };
     let read64 = |off: usize| -> u64 {
         let b = [
@@ -442,11 +408,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
             bytes[off + 6],
             bytes[off + 7],
         ];
-        if little_endian {
-            u64::from_le_bytes(b)
-        } else {
-            u64::from_be_bytes(b)
-        }
+        if little_endian { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) }
     };
     let file_len = bytes.len() as u64;
     let check_range = |off: u64, size: u64, label: &str| -> Result<()> {
@@ -484,16 +446,12 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
     let mut platform = None;
     for idx in 0..ncmds {
         if cur + 8 > cmds_end {
-            return Err(PackageError::invalid_macho(format!(
-                "truncated load command {idx}"
-            )));
+            return Err(PackageError::invalid_macho(format!("truncated load command {idx}")));
         }
         let cmd = read32(cur);
         let cmdsize = read32(cur + 4) as usize;
         if cmdsize < 8 || cur + cmdsize > cmds_end {
-            return Err(PackageError::invalid_macho(format!(
-                "invalid load command {idx} size {cmdsize}"
-            )));
+            return Err(PackageError::invalid_macho(format!("invalid load command {idx} size {cmdsize}")));
         }
         match cmd {
             LC_SEGMENT => {
@@ -508,9 +466,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                     .checked_add(nsects.saturating_mul(68))
                     .ok_or_else(|| PackageError::invalid_macho("LC_SEGMENT section overflow"))?;
                 if expected > cmdsize {
-                    return Err(PackageError::invalid_macho(
-                        "LC_SEGMENT sections exceed cmdsize",
-                    ));
+                    return Err(PackageError::invalid_macho("LC_SEGMENT sections exceed cmdsize"));
                 }
                 for s in 0..nsects {
                     let soff = cur + 56 + s * 68;
@@ -519,8 +475,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                     let reloff = u64::from(read32(soff + 48));
                     let nreloc = u64::from(read32(soff + 52));
                     let flags = read32(soff + 56) & SECTION_TYPE_MASK;
-                    if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL)
-                        && sec_size > 0
+                    if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL) && sec_size > 0
                     {
                         if sec_off < cmds_end as u64 {
                             return Err(PackageError::invalid_macho(format!(
@@ -546,9 +501,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                     .checked_add(nsects.saturating_mul(80))
                     .ok_or_else(|| PackageError::invalid_macho("LC_SEGMENT_64 section overflow"))?;
                 if expected > cmdsize {
-                    return Err(PackageError::invalid_macho(
-                        "LC_SEGMENT_64 sections exceed cmdsize",
-                    ));
+                    return Err(PackageError::invalid_macho("LC_SEGMENT_64 sections exceed cmdsize"));
                 }
                 for s in 0..nsects {
                     let soff = cur + 72 + s * 80;
@@ -557,8 +510,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                     let reloff = u64::from(read32(soff + 56));
                     let nreloc = u64::from(read32(soff + 60));
                     let flags = read32(soff + 64) & SECTION_TYPE_MASK;
-                    if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL)
-                        && sec_size > 0
+                    if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL) && sec_size > 0
                     {
                         if sec_off < cmds_end as u64 {
                             return Err(PackageError::invalid_macho(format!(
@@ -568,11 +520,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                         check_range(sec_off, sec_size, "LC_SEGMENT_64 section")?;
                     }
                     if nreloc > 0 {
-                        check_range(
-                            reloff,
-                            nreloc.saturating_mul(8),
-                            "LC_SEGMENT_64 relocations",
-                        )?;
+                        check_range(reloff, nreloc.saturating_mul(8), "LC_SEGMENT_64 relocations")?;
                     }
                 }
             }
@@ -586,11 +534,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                 let strsize = u64::from(read32(cur + 20));
                 let nlist_size = if is_64 { 16u64 } else { 12u64 };
                 if nsyms > 0 {
-                    check_range(
-                        symoff,
-                        nsyms.saturating_mul(nlist_size),
-                        "LC_SYMTAB symbols",
-                    )?;
+                    check_range(symoff, nsyms.saturating_mul(nlist_size), "LC_SYMTAB symbols")?;
                 }
                 check_range(stroff, strsize, "LC_SYMTAB strings")?;
             }
@@ -606,30 +550,10 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                         if is_64 { 56u64 } else { 52u64 },
                         "LC_DYSYMTAB modtab",
                     ),
-                    (
-                        read32(cur + 48),
-                        read32(cur + 52),
-                        4u64,
-                        "LC_DYSYMTAB extrefsym",
-                    ),
-                    (
-                        read32(cur + 56),
-                        read32(cur + 60),
-                        4u64,
-                        "LC_DYSYMTAB indirectsym",
-                    ),
-                    (
-                        read32(cur + 64),
-                        read32(cur + 68),
-                        8u64,
-                        "LC_DYSYMTAB extrel",
-                    ),
-                    (
-                        read32(cur + 72),
-                        read32(cur + 76),
-                        8u64,
-                        "LC_DYSYMTAB locrel",
-                    ),
+                    (read32(cur + 48), read32(cur + 52), 4u64, "LC_DYSYMTAB extrefsym"),
+                    (read32(cur + 56), read32(cur + 60), 4u64, "LC_DYSYMTAB indirectsym"),
+                    (read32(cur + 64), read32(cur + 68), 8u64, "LC_DYSYMTAB extrel"),
+                    (read32(cur + 72), read32(cur + 76), 8u64, "LC_DYSYMTAB locrel"),
                 ];
                 for (off, cnt, elem_size, label) in pairs {
                     if cnt > 0 {
@@ -646,15 +570,9 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
             | LC_DYLD_EXPORTS_TRIE
             | LC_DYLD_CHAINED_FIXUPS => {
                 if cmdsize < 16 {
-                    return Err(PackageError::invalid_macho(
-                        "truncated linkedit_data_command",
-                    ));
+                    return Err(PackageError::invalid_macho("truncated linkedit_data_command"));
                 }
-                check_range(
-                    u64::from(read32(cur + 8)),
-                    u64::from(read32(cur + 12)),
-                    "linkedit data",
-                )?;
+                check_range(u64::from(read32(cur + 8)), u64::from(read32(cur + 12)), "linkedit data")?;
             }
             LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
                 if cmdsize < 48 {
@@ -672,11 +590,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                 if cmdsize < 20 {
                     return Err(PackageError::invalid_macho("truncated LC_ENCRYPTION_INFO"));
                 }
-                check_range(
-                    u64::from(read32(cur + 8)),
-                    u64::from(read32(cur + 12)),
-                    "LC_ENCRYPTION_INFO",
-                )?;
+                check_range(u64::from(read32(cur + 8)), u64::from(read32(cur + 12)), "LC_ENCRYPTION_INFO")?;
             }
             LC_MAIN => {
                 if cmdsize < 24 {
@@ -691,9 +605,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
             }
             LC_BUILD_VERSION => {
                 if cmdsize < 24 {
-                    return Err(PackageError::invalid_macho(
-                        "truncated LC_BUILD_VERSION load command",
-                    ));
+                    return Err(PackageError::invalid_macho("truncated LC_BUILD_VERSION load command"));
                 }
                 platform = Some(read32(cur + 8));
             }
@@ -745,10 +657,7 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
 fn is_simulator_platform(p: u32) -> bool {
     matches!(
         p,
-        PLATFORM_IOSSIMULATOR
-            | PLATFORM_TVOSSIMULATOR
-            | PLATFORM_WATCHOSSIMULATOR
-            | PLATFORM_XROSSIMULATOR
+        PLATFORM_IOSSIMULATOR | PLATFORM_TVOSSIMULATOR | PLATFORM_WATCHOSSIMULATOR | PLATFORM_XROSSIMULATOR
     )
 }
 
@@ -801,17 +710,11 @@ fn align_up(value: u64, align: u64) -> u64 {
 }
 
 fn read_u32_be(buf: &[u8], off: usize) -> Result<u32> {
-    let s = buf
-        .get(off..off + 4)
-        .ok_or_else(|| PackageError::invalid_macho("unexpected EOF"))?;
+    let s = buf.get(off..off + 4).ok_or_else(|| PackageError::invalid_macho("unexpected EOF"))?;
     Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn read_u64_be(buf: &[u8], off: usize) -> Result<u64> {
-    let s = buf
-        .get(off..off + 8)
-        .ok_or_else(|| PackageError::invalid_macho("unexpected EOF"))?;
-    Ok(u64::from_be_bytes([
-        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-    ]))
+    let s = buf.get(off..off + 8).ok_or_else(|| PackageError::invalid_macho("unexpected EOF"))?;
+    Ok(u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }

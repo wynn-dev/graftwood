@@ -31,14 +31,13 @@ pub(crate) mod xml;
 pub mod zip;
 
 pub use dmg::{
-    DmgInfo, DmgOptions, DmgSigner, KolyHeader, attach_dmg_signature, create_dmg_bytes,
-    create_dmg_file, verify_dmg,
+    DmgInfo, DmgOptions, DmgSigner, KolyHeader, attach_dmg_signature, create_dmg_bytes, create_dmg_file,
+    verify_dmg,
 };
 pub use error::{PackageError, Result};
 pub use ipa::{IpaInfo, IpaOptions, create_ipa_bytes, create_ipa_file, verify_ipa};
 pub use macho::{
-    MachOInfo, MachOSliceInfo, create_universal, create_universal_file, extract_slice,
-    inspect_macho,
+    MachOInfo, MachOSliceInfo, create_universal, create_universal_file, extract_slice, inspect_macho,
 };
 pub use pkg::{PkgInfo, PkgOptions, create_pkg_bytes, create_pkg_file, verify_pkg};
 pub use tree::{DEFAULT_TIMESTAMP, EntryKind, FileTree, TreeEntry};

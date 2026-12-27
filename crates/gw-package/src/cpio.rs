@@ -32,11 +32,7 @@ pub fn encode_odc_cpio(tree: &FileTree, timestamp: u64, preserve_xattrs: bool) -
     for entry in &tree.entries {
         if preserve_xattrs && !entry.xattrs.is_empty() {
             let (parent, name) = split_parent_name(&entry.path);
-            let ad_rel = if parent.is_empty() {
-                format!("._{name}")
-            } else {
-                format!("{parent}/._{name}")
-            };
+            let ad_rel = if parent.is_empty() { format!("._{name}") } else { format!("{parent}/._{name}") };
             if input_paths.contains(ad_rel.as_str()) {
                 return Err(PackageError::unsupported(format!(
                     "input entry '{ad_rel}' collides with AppleDouble metadata sidecar for '{}'",
@@ -72,11 +68,8 @@ pub fn encode_odc_cpio(tree: &FileTree, timestamp: u64, preserve_xattrs: bool) -
         if preserve_xattrs && !entry.xattrs.is_empty() {
             let ad = encode_appledouble(&entry.xattrs)?;
             let (parent, name) = split_parent_name(&entry.path);
-            let ad_path = if parent.is_empty() {
-                format!("./._{name}")
-            } else {
-                format!("./{parent}/._{name}")
-            };
+            let ad_path =
+                if parent.is_empty() { format!("./._{name}") } else { format!("./{parent}/._{name}") };
             write_odc_entry(&mut out, &ad_path, S_IFREG | 0o644, ino, 1, timestamp, &ad)?;
             ino = ino.wrapping_add(1).max(1);
         }
@@ -92,15 +85,7 @@ pub fn encode_odc_cpio(tree: &FileTree, timestamp: u64, preserve_xattrs: bool) -
             }
             EntryKind::Symlink(target) => {
                 let mode = S_IFLNK | u32::from(entry.mode & 0o7777);
-                write_odc_entry(
-                    &mut out,
-                    &cpio_path,
-                    mode,
-                    ino,
-                    1,
-                    timestamp,
-                    target.as_bytes(),
-                )?;
+                write_odc_entry(&mut out, &cpio_path, mode, ino, 1, timestamp, target.as_bytes())?;
             }
         }
         ino = ino.wrapping_add(1).max(1);
@@ -128,10 +113,8 @@ pub fn encode_cpio_gzip(
         .mtime(0)
         .operating_system(3) // Unix
         .write(Vec::new(), Compression::new(compression_level));
-    enc.write_all(&raw)
-        .map_err(|e| PackageError::io("gzip payload write", e))?;
-    enc.finish()
-        .map_err(|e| PackageError::io("gzip payload finish", e))
+    enc.write_all(&raw).map_err(|e| PackageError::io("gzip payload write", e))?;
+    enc.finish().map_err(|e| PackageError::io("gzip payload finish", e))
 }
 
 /// Decode a gzip-compressed `odc` cpio `Payload` back into a [`FileTree`].
@@ -157,10 +140,7 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
         }
         let hdr = &bytes[cur..cur + ODC_HEADER_LEN];
         if &hdr[0..6] != ODC_MAGIC {
-            return Err(PackageError::invalid_format(
-                "CPIO",
-                format!("bad odc magic at offset {cur}"),
-            ));
+            return Err(PackageError::invalid_format("CPIO", format!("bad odc magic at offset {cur}")));
         }
         let mode = parse_octal(&hdr[18..24])? as u32;
         let namesize = parse_octal(&hdr[59..65])? as usize;
@@ -174,15 +154,12 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
             .checked_add(filesize)
             .ok_or_else(|| PackageError::invalid_format("CPIO", "filesize overflow"))?;
         if namesize == 0 || data_end > bytes.len() {
-            return Err(PackageError::invalid_format(
-                "CPIO",
-                "truncated cpio entry name or data",
-            ));
+            return Err(PackageError::invalid_format("CPIO", "truncated cpio entry name or data"));
         }
         let raw_name = &bytes[name_start..name_end];
-        let name_no_nul = raw_name.strip_suffix(&[0]).ok_or_else(|| {
-            PackageError::invalid_format("CPIO", "entry name missing NUL terminator")
-        })?;
+        let name_no_nul = raw_name
+            .strip_suffix(&[0])
+            .ok_or_else(|| PackageError::invalid_format("CPIO", "entry name missing NUL terminator"))?;
         let name = std::str::from_utf8(name_no_nul)
             .map_err(|_| PackageError::invalid_format("CPIO", "non-UTF-8 entry name"))?;
         let data = &bytes[name_end..data_end];
@@ -212,11 +189,8 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
             && u32::from_be_bytes([data[0], data[1], data[2], data[3]]) == APPLEDOUBLE_MAGIC
         {
             let target_base = &base[2..];
-            let target_path = if parent.is_empty() {
-                target_base.to_string()
-            } else {
-                format!("{parent}/{target_base}")
-            };
+            let target_path =
+                if parent.is_empty() { target_base.to_string() } else { format!("{parent}/{target_base}") };
             appledoubles.push((target_path, data.to_vec()));
             continue;
         }
@@ -226,10 +200,7 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
             S_IFREG => EntryKind::File(data.to_vec()),
             S_IFLNK => {
                 let target = std::str::from_utf8(data).map_err(|_| {
-                    PackageError::invalid_format(
-                        "CPIO",
-                        format!("non-UTF-8 symlink target for '{norm}'"),
-                    )
+                    PackageError::invalid_format("CPIO", format!("non-UTF-8 symlink target for '{norm}'"))
                 })?;
                 EntryKind::Symlink(target.to_string())
             }
@@ -241,27 +212,16 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
         };
 
         if entries.contains_key(norm) {
-            return Err(PackageError::invalid_format(
-                "CPIO",
-                format!("duplicate entry '{norm}'"),
-            ));
+            return Err(PackageError::invalid_format("CPIO", format!("duplicate entry '{norm}'")));
         }
         entries.insert(
             norm.to_string(),
-            TreeEntry {
-                path: norm.to_string(),
-                mode: perm,
-                kind,
-                xattrs: BTreeMap::new(),
-            },
+            TreeEntry { path: norm.to_string(), mode: perm, kind, xattrs: BTreeMap::new() },
         );
     }
 
     if !saw_trailer {
-        return Err(PackageError::invalid_format(
-            "CPIO",
-            "missing TRAILER!!! sentinel",
-        ));
+        return Err(PackageError::invalid_format("CPIO", "missing TRAILER!!! sentinel"));
     }
 
     let mut seen_ad_targets: BTreeSet<String> = BTreeSet::new();
@@ -284,9 +244,7 @@ pub fn decode_odc_cpio(bytes: &[u8]) -> Result<FileTree> {
         }
     }
 
-    let tree = FileTree {
-        entries: entries.into_values().collect(),
-    };
+    let tree = FileTree { entries: entries.into_values().collect() };
     tree.validate()?;
     Ok(tree)
 }
@@ -308,9 +266,7 @@ fn write_odc_entry(
     }
     let filesize = data.len() as u64;
     if filesize > MAX_ODC_FILESIZE {
-        return Err(PackageError::unsupported(format!(
-            "file exceeds POSIX odc cpio 8 GiB limit: {name}"
-        )));
+        return Err(PackageError::unsupported(format!("file exceeds POSIX odc cpio 8 GiB limit: {name}")));
     }
     let header = format!(
         "070707{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:011o}{:06o}{:011o}",

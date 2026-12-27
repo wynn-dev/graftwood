@@ -149,42 +149,27 @@ pub fn wrap_hfsplus_in_gpt(hfs_image: &[u8]) -> Result<GptDisk> {
 /// Strictly verify a GPT disk image and extract its Apple HFS+ partition slice.
 pub fn extract_hfsplus_from_gpt(disk: &[u8]) -> Result<&[u8]> {
     if disk.len() < 40 * SECTOR_SIZE || !disk.len().is_multiple_of(SECTOR_SIZE) {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "disk image too small or not sector-aligned",
-        ));
+        return Err(PackageError::invalid_format("GPT", "disk image too small or not sector-aligned"));
     }
     // Check Protective MBR signature.
     if disk[510] != 0x55 || disk[511] != 0xAA {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "invalid protective MBR boot signature",
-        ));
+        return Err(PackageError::invalid_format("GPT", "invalid protective MBR boot signature"));
     }
 
     // Verify Primary GPT header at LBA 1.
     let hdr = &disk[SECTOR_SIZE..2 * SECTOR_SIZE];
     if &hdr[0..8] != b"EFI PART" {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "missing EFI PART signature in primary GPT header",
-        ));
+        return Err(PackageError::invalid_format("GPT", "missing EFI PART signature in primary GPT header"));
     }
     let hdr_size = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
     if !(92..=SECTOR_SIZE).contains(&hdr_size) {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "invalid GPT header size",
-        ));
+        return Err(PackageError::invalid_format("GPT", "invalid GPT header size"));
     }
     let stored_hdr_crc = u32::from_le_bytes(hdr[16..20].try_into().unwrap());
     let mut hdr_copy = hdr[..hdr_size].to_vec();
     hdr_copy[16..20].fill(0);
     if crc32fast::hash(&hdr_copy) != stored_hdr_crc {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "primary GPT header CRC32 mismatch",
-        ));
+        return Err(PackageError::invalid_format("GPT", "primary GPT header CRC32 mismatch"));
     }
 
     let part_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap()) as usize;
@@ -193,10 +178,7 @@ pub fn extract_hfsplus_from_gpt(disk: &[u8]) -> Result<&[u8]> {
     let stored_table_crc = u32::from_le_bytes(hdr[88..92].try_into().unwrap());
 
     if entry_size < 128 || num_entries == 0 {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "invalid partition table dimensions",
-        ));
+        return Err(PackageError::invalid_format("GPT", "invalid partition table dimensions"));
     }
     let table_start = part_lba
         .checked_mul(SECTOR_SIZE)
@@ -205,17 +187,11 @@ pub fn extract_hfsplus_from_gpt(disk: &[u8]) -> Result<&[u8]> {
         .checked_mul(entry_size)
         .ok_or_else(|| PackageError::invalid_format("GPT", "partition table length overflow"))?;
     if table_start + table_len > disk.len() {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "partition table extends past end of disk",
-        ));
+        return Err(PackageError::invalid_format("GPT", "partition table extends past end of disk"));
     }
     let table = &disk[table_start..table_start + table_len];
     if crc32fast::hash(table) != stored_table_crc {
-        return Err(PackageError::invalid_format(
-            "GPT",
-            "GPT partition table CRC32 mismatch",
-        ));
+        return Err(PackageError::invalid_format("GPT", "GPT partition table CRC32 mismatch"));
     }
 
     // Locate Apple HFS+ partition entry.
@@ -225,27 +201,18 @@ pub fn extract_hfsplus_from_gpt(disk: &[u8]) -> Result<&[u8]> {
             let start_lba = u64::from_le_bytes(e[32..40].try_into().unwrap()) as usize;
             let end_lba = u64::from_le_bytes(e[40..48].try_into().unwrap()) as usize;
             if end_lba < start_lba {
-                return Err(PackageError::invalid_format(
-                    "GPT",
-                    "invalid HFS+ partition LBA range",
-                ));
+                return Err(PackageError::invalid_format("GPT", "invalid HFS+ partition LBA range"));
             }
             let byte_start = start_lba * SECTOR_SIZE;
             let byte_end = (end_lba + 1) * SECTOR_SIZE;
             if byte_end > disk.len() {
-                return Err(PackageError::invalid_format(
-                    "GPT",
-                    "HFS+ partition extends past end of disk",
-                ));
+                return Err(PackageError::invalid_format("GPT", "HFS+ partition extends past end of disk"));
             }
             return Ok(&disk[byte_start..byte_end]);
         }
     }
 
-    Err(PackageError::invalid_format(
-        "GPT",
-        "no Apple HFS+ partition found in GPT",
-    ))
+    Err(PackageError::invalid_format("GPT", "no Apple HFS+ partition found in GPT"))
 }
 
 fn build_gpt_header(

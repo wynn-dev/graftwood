@@ -63,9 +63,7 @@ impl XarChecksum {
         match id {
             1 => Ok(Self::Sha1),
             3 => Ok(Self::Sha256),
-            other => Err(PackageError::unsupported(format!(
-                "unsupported XAR checksum algorithm id {other}"
-            ))),
+            other => Err(PackageError::unsupported(format!("unsupported XAR checksum algorithm id {other}"))),
         }
     }
 }
@@ -97,14 +95,8 @@ pub trait PkgSigner {
 /// An entry to pack into a XAR archive.
 #[derive(Debug, Clone)]
 pub enum XarNode {
-    File {
-        name: String,
-        data: Vec<u8>,
-    },
-    Directory {
-        name: String,
-        children: Vec<XarNode>,
-    },
+    File { name: String, data: Vec<u8> },
+    Directory { name: String, children: Vec<XarNode> },
 }
 
 /// Parsed XAR archive contents.
@@ -132,9 +124,7 @@ pub fn write_xar(
     let sig_slot = if let Some(s) = signer {
         let size = s.reserved_signature_size();
         if size == 0 {
-            return Err(PackageError::signing(
-                "PkgSigner::reserved_signature_size() must be non-zero",
-            ));
+            return Err(PackageError::signing("PkgSigner::reserved_signature_size() must be non-zero"));
         }
         let certs = s.certificates_der()?;
         let offset = heap_cursor;
@@ -153,10 +143,7 @@ pub fn write_xar(
         checksum.style_name(),
         checksum_size
     ));
-    xml.push_str(&format!(
-        "  <creation-time>{}</creation-time>\n",
-        xml_escape(creation_time_iso)
-    ));
+    xml.push_str(&format!("  <creation-time>{}</creation-time>\n", xml_escape(creation_time_iso)));
 
     if let Some((ref style, offset, size, ref certs)) = sig_slot {
         xml.push_str(&format!("  <signature style=\"{}\">\n", xml_escape(style)));
@@ -179,26 +166,15 @@ pub fn write_xar(
     let mut next_id = 1u64;
     let mut heap_chunks: Vec<&[u8]> = Vec::new();
     for node in nodes {
-        append_xar_node_xml(
-            node,
-            checksum,
-            &mut next_id,
-            &mut heap_cursor,
-            &mut heap_chunks,
-            &mut xml,
-            2,
-        )?;
+        append_xar_node_xml(node, checksum, &mut next_id, &mut heap_cursor, &mut heap_chunks, &mut xml, 2)?;
     }
 
     xml.push_str(" </toc>\n</xar>\n");
 
     let toc_uncomp = xml.as_bytes();
     let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
-    zlib.write_all(toc_uncomp)
-        .map_err(|e| PackageError::io("xar toc zlib write", e))?;
-    let toc_comp = zlib
-        .finish()
-        .map_err(|e| PackageError::io("xar toc zlib finish", e))?;
+    zlib.write_all(toc_uncomp).map_err(|e| PackageError::io("xar toc zlib write", e))?;
+    let toc_comp = zlib.finish().map_err(|e| PackageError::io("xar toc zlib finish", e))?;
 
     let toc_digest = checksum.digest(&toc_comp);
 
@@ -217,8 +193,7 @@ pub fn write_xar(
         None
     };
 
-    let mut out =
-        Vec::with_capacity(usize::from(XAR_HEADER_SIZE) + toc_comp.len() + heap_cursor as usize);
+    let mut out = Vec::with_capacity(usize::from(XAR_HEADER_SIZE) + toc_comp.len() + heap_cursor as usize);
     // 28-byte big-endian XAR header
     out.extend_from_slice(XAR_MAGIC);
     out.extend_from_slice(&XAR_HEADER_SIZE.to_be_bytes());
@@ -246,10 +221,7 @@ pub fn write_xar(
 /// file's archived and extracted checksums.
 pub fn read_xar(bytes: &[u8]) -> Result<XarArchive> {
     if bytes.len() < usize::from(XAR_HEADER_SIZE) {
-        return Err(PackageError::invalid_format(
-            "XAR",
-            "truncated header (fewer than 28 bytes)",
-        ));
+        return Err(PackageError::invalid_format("XAR", "truncated header (fewer than 28 bytes)"));
     }
     if &bytes[0..4] != XAR_MAGIC {
         return Err(PackageError::invalid_format("XAR", "bad xar! magic"));
@@ -257,15 +229,10 @@ pub fn read_xar(bytes: &[u8]) -> Result<XarArchive> {
     let header_size = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let version = u16::from_be_bytes([bytes[6], bytes[7]]);
     if header_size < 28 || header_size > bytes.len() {
-        return Err(PackageError::invalid_format(
-            "XAR",
-            format!("invalid header size {header_size}"),
-        ));
+        return Err(PackageError::invalid_format("XAR", format!("invalid header size {header_size}")));
     }
     if version != 1 {
-        return Err(PackageError::unsupported(format!(
-            "unsupported XAR version {version}"
-        )));
+        return Err(PackageError::unsupported(format!("unsupported XAR version {version}")));
     }
     let toc_comp_len = read_u64_be(bytes, 8)? as usize;
     let toc_uncomp_len = read_u64_be(bytes, 16)? as usize;
@@ -275,25 +242,18 @@ pub fn read_xar(bytes: &[u8]) -> Result<XarArchive> {
         .checked_add(toc_comp_len)
         .ok_or_else(|| PackageError::invalid_format("XAR", "TOC length overflow"))?;
     if heap_start > bytes.len() {
-        return Err(PackageError::invalid_format(
-            "XAR",
-            "truncated compressed TOC",
-        ));
+        return Err(PackageError::invalid_format("XAR", "truncated compressed TOC"));
     }
 
     let toc_comp = &bytes[header_size..heap_start];
     let mut dec = ZlibDecoder::new(toc_comp);
     let mut toc_bytes = Vec::with_capacity(toc_uncomp_len.min(16 * 1024 * 1024));
-    dec.read_to_end(&mut toc_bytes).map_err(|e| {
-        PackageError::invalid_format("XAR", format!("TOC zlib decompression failed: {e}"))
-    })?;
+    dec.read_to_end(&mut toc_bytes)
+        .map_err(|e| PackageError::invalid_format("XAR", format!("TOC zlib decompression failed: {e}")))?;
     if toc_bytes.len() != toc_uncomp_len {
         return Err(PackageError::invalid_format(
             "XAR",
-            format!(
-                "TOC uncompressed size mismatch: expected {toc_uncomp_len}, got {}",
-                toc_bytes.len()
-            ),
+            format!("TOC uncompressed size mismatch: expected {toc_uncomp_len}, got {}", toc_bytes.len()),
         ));
     }
     let toc_xml = String::from_utf8(toc_bytes)
@@ -312,14 +272,9 @@ pub fn read_xar(bytes: &[u8]) -> Result<XarArchive> {
         .and_then(|s| s.trim().parse::<usize>().ok())
         .ok_or_else(|| PackageError::invalid_format("XAR", "invalid TOC checksum size"))?;
     if cksum_size != expected_toc_digest.len()
-        || cksum_off
-            .checked_add(cksum_size)
-            .is_none_or(|end| end > heap.len())
+        || cksum_off.checked_add(cksum_size).is_none_or(|end| end > heap.len())
     {
-        return Err(PackageError::invalid_format(
-            "XAR",
-            "TOC checksum range out of bounds",
-        ));
+        return Err(PackageError::invalid_format("XAR", "TOC checksum range out of bounds"));
     }
     if &heap[cksum_off..cksum_off + cksum_size] != expected_toc_digest.as_slice() {
         return Err(PackageError::invalid_format("XAR", "TOC checksum mismatch"));
@@ -331,12 +286,7 @@ pub fn read_xar(bytes: &[u8]) -> Result<XarArchive> {
         .ok_or_else(|| PackageError::invalid_format("XAR", "missing <toc> element"))?;
     parse_xar_files(toc_body, "", heap, &mut files)?;
 
-    Ok(XarArchive {
-        checksum_alg: cksum_alg,
-        toc_xml,
-        has_signature,
-        files,
-    })
+    Ok(XarArchive { checksum_alg: cksum_alg, toc_xml, has_signature, files })
 }
 
 fn append_xar_node_xml<'a>(
@@ -355,9 +305,7 @@ fn append_xar_node_xml<'a>(
     match node {
         XarNode::File { name, data } => {
             if name.is_empty() || name.contains('/') || name.contains('\0') {
-                return Err(PackageError::unsupported(format!(
-                    "invalid XAR file name: {name:?}"
-                )));
+                return Err(PackageError::unsupported(format!("invalid XAR file name: {name:?}")));
             }
             crate::xml::validate_xml_chars(name, "XAR file name")?;
             let offset = *heap_cursor;
@@ -376,12 +324,8 @@ fn append_xar_node_xml<'a>(
             xml.push_str(&format!("{pad}  <length>{len}</length>\n"));
             xml.push_str(&format!("{pad}  <offset>{offset}</offset>\n"));
             xml.push_str(&format!("{pad}  <size>{len}</size>\n"));
-            xml.push_str(&format!(
-                "{pad}  <encoding style=\"application/octet-stream\"/>\n"
-            ));
-            xml.push_str(&format!(
-                "{pad}  <archived-checksum style=\"{style}\">{hex}</archived-checksum>\n"
-            ));
+            xml.push_str(&format!("{pad}  <encoding style=\"application/octet-stream\"/>\n"));
+            xml.push_str(&format!("{pad}  <archived-checksum style=\"{style}\">{hex}</archived-checksum>\n"));
             xml.push_str(&format!(
                 "{pad}  <extracted-checksum style=\"{style}\">{hex}</extracted-checksum>\n"
             ));
@@ -390,24 +334,14 @@ fn append_xar_node_xml<'a>(
         }
         XarNode::Directory { name, children } => {
             if name.is_empty() || name.contains('/') || name.contains('\0') {
-                return Err(PackageError::unsupported(format!(
-                    "invalid XAR directory name: {name:?}"
-                )));
+                return Err(PackageError::unsupported(format!("invalid XAR directory name: {name:?}")));
             }
             crate::xml::validate_xml_chars(name, "XAR directory name")?;
             xml.push_str(&format!("{pad}<file id=\"{id}\">\n"));
             xml.push_str(&format!("{pad} <name>{}</name>\n", xml_escape(name)));
             xml.push_str(&format!("{pad} <type>directory</type>\n"));
             for child in children {
-                append_xar_node_xml(
-                    child,
-                    checksum,
-                    next_id,
-                    heap_cursor,
-                    heap_chunks,
-                    xml,
-                    indent + 1,
-                )?;
+                append_xar_node_xml(child, checksum, next_id, heap_cursor, heap_chunks, xml, indent + 1)?;
             }
             xml.push_str(&format!("{pad}</file>\n"));
         }
@@ -416,12 +350,7 @@ fn append_xar_node_xml<'a>(
 }
 
 /// Recursively parse `<file ...>...</file>` blocks at the current nesting level in a XAR TOC.
-fn parse_xar_files(
-    xml: &str,
-    prefix: &str,
-    heap: &[u8],
-    out: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<()> {
+fn parse_xar_files(xml: &str, prefix: &str, heap: &[u8], out: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
     let mut pos = 0usize;
     while let Some(rel_start) = xml[pos..].find("<file") {
         let tag_start = pos + rel_start;
@@ -458,10 +387,7 @@ fn parse_xar_files(
                     scan = c + 7;
                 }
                 (_, None) => {
-                    return Err(PackageError::invalid_format(
-                        "XAR",
-                        "unclosed <file> element in TOC",
-                    ));
+                    return Err(PackageError::invalid_format("XAR", "unclosed <file> element in TOC"));
                 }
             }
         }
@@ -476,11 +402,7 @@ fn parse_xar_files(
             .ok_or_else(|| PackageError::invalid_format("XAR", "missing <type> in <file>"))?
             .trim();
 
-        let full_path = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
+        let full_path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
 
         match file_type {
             "directory" => {
@@ -493,32 +415,20 @@ fn parse_xar_files(
                 let offset = extract_xml_element(data_sec, "offset")
                     .and_then(|s| s.trim().parse::<usize>().ok())
                     .ok_or_else(|| {
-                        PackageError::invalid_format(
-                            "XAR",
-                            format!("invalid offset for '{full_path}'"),
-                        )
+                        PackageError::invalid_format("XAR", format!("invalid offset for '{full_path}'"))
                     })?;
                 let length = extract_xml_element(data_sec, "length")
                     .and_then(|s| s.trim().parse::<usize>().ok())
                     .ok_or_else(|| {
-                        PackageError::invalid_format(
-                            "XAR",
-                            format!("invalid length for '{full_path}'"),
-                        )
+                        PackageError::invalid_format("XAR", format!("invalid length for '{full_path}'"))
                     })?;
                 let size = extract_xml_element(data_sec, "size")
                     .and_then(|s| s.trim().parse::<usize>().ok())
                     .ok_or_else(|| {
-                        PackageError::invalid_format(
-                            "XAR",
-                            format!("invalid size for '{full_path}'"),
-                        )
+                        PackageError::invalid_format("XAR", format!("invalid size for '{full_path}'"))
                     })?;
                 let end = offset.checked_add(length).ok_or_else(|| {
-                    PackageError::invalid_format(
-                        "XAR",
-                        format!("data range overflow for '{full_path}'"),
-                    )
+                    PackageError::invalid_format("XAR", format!("data range overflow for '{full_path}'"))
                 })?;
                 if end > heap.len() {
                     return Err(PackageError::invalid_format(
@@ -528,9 +438,7 @@ fn parse_xar_files(
                 }
                 let raw = &heap[offset..end];
 
-                if let Some((style, expected_hex)) =
-                    extract_checksum_tag(data_sec, "archived-checksum")
-                {
+                if let Some((style, expected_hex)) = extract_checksum_tag(data_sec, "archived-checksum") {
                     verify_hex_checksum(raw, style, expected_hex, &full_path, "archived")?;
                 }
 
@@ -544,9 +452,7 @@ fn parse_xar_files(
                         )
                     })?;
                     buf
-                } else if data_sec.contains("application/octet-stream")
-                    || !data_sec.contains("<encoding")
-                {
+                } else if data_sec.contains("application/octet-stream") || !data_sec.contains("<encoding") {
                     raw.to_vec()
                 } else {
                     return Err(PackageError::unsupported(format!(
@@ -557,15 +463,10 @@ fn parse_xar_files(
                 if decoded.len() != size {
                     return Err(PackageError::invalid_format(
                         "XAR",
-                        format!(
-                            "size mismatch for '{full_path}': expected {size}, got {}",
-                            decoded.len()
-                        ),
+                        format!("size mismatch for '{full_path}': expected {size}, got {}", decoded.len()),
                     ));
                 }
-                if let Some((style, expected_hex)) =
-                    extract_checksum_tag(data_sec, "extracted-checksum")
-                {
+                if let Some((style, expected_hex)) = extract_checksum_tag(data_sec, "extracted-checksum") {
                     verify_hex_checksum(&decoded, style, expected_hex, &full_path, "extracted")?;
                 }
 
@@ -633,13 +534,7 @@ fn extract_checksum_tag<'a>(xml: &'a str, tag: &str) -> Option<(&'a str, &'a str
     Some((style, xml[val_start..val_end].trim()))
 }
 
-fn verify_hex_checksum(
-    data: &[u8],
-    style: &str,
-    expected_hex: &str,
-    path: &str,
-    kind: &str,
-) -> Result<()> {
+fn verify_hex_checksum(data: &[u8], style: &str, expected_hex: &str, path: &str, kind: &str) -> Result<()> {
     let alg = match style.to_ascii_lowercase().as_str() {
         "sha1" => XarChecksum::Sha1,
         "sha256" => XarChecksum::Sha256,
@@ -651,10 +546,7 @@ fn verify_hex_checksum(
     };
     let actual_hex = to_hex(&alg.digest(data));
     if !actual_hex.eq_ignore_ascii_case(expected_hex) {
-        return Err(PackageError::invalid_format(
-            "XAR",
-            format!("{kind} checksum mismatch on '{path}'"),
-        ));
+        return Err(PackageError::invalid_format("XAR", format!("{kind} checksum mismatch on '{path}'")));
     }
     Ok(())
 }
@@ -719,18 +611,12 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>> {
             b'=' => vals.push(0xFF),
             b' ' | b'\n' | b'\r' | b'\t' => {}
             _ => {
-                return Err(PackageError::invalid_format(
-                    "base64",
-                    format!("invalid base64 byte 0x{b:02x}"),
-                ));
+                return Err(PackageError::invalid_format("base64", format!("invalid base64 byte 0x{b:02x}")));
             }
         }
     }
     if !vals.len().is_multiple_of(4) {
-        return Err(PackageError::invalid_format(
-            "base64",
-            "base64 length is not a multiple of 4",
-        ));
+        return Err(PackageError::invalid_format("base64", "base64 length is not a multiple of 4"));
     }
     let mut out = Vec::with_capacity(vals.len() / 4 * 3);
     for (ci, chunk) in vals.as_chunks::<4>().0.iter().enumerate() {
@@ -772,17 +658,11 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn read_u32_be(buf: &[u8], off: usize) -> Result<u32> {
-    let s = buf
-        .get(off..off + 4)
-        .ok_or_else(|| PackageError::invalid_format("XAR", "unexpected EOF"))?;
+    let s = buf.get(off..off + 4).ok_or_else(|| PackageError::invalid_format("XAR", "unexpected EOF"))?;
     Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn read_u64_be(buf: &[u8], off: usize) -> Result<u64> {
-    let s = buf
-        .get(off..off + 8)
-        .ok_or_else(|| PackageError::invalid_format("XAR", "unexpected EOF"))?;
-    Ok(u64::from_be_bytes([
-        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-    ]))
+    let s = buf.get(off..off + 8).ok_or_else(|| PackageError::invalid_format("XAR", "unexpected EOF"))?;
+    Ok(u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }

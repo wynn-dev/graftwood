@@ -32,10 +32,7 @@ struct BomBuilder {
 
 impl BomBuilder {
     fn new() -> Self {
-        Self {
-            blocks: vec![Vec::new()],
-            vars: Vec::new(),
-        }
+        Self { blocks: vec![Vec::new()], vars: Vec::new() }
     }
 
     fn add_block(&mut self, data: Vec<u8>) -> u32 {
@@ -130,8 +127,7 @@ pub fn build_bom(tree: &FileTree, timestamp: u64) -> Result<Vec<u8>> {
     path_to_id.insert(String::new(), 1);
 
     let mut next_id: u32 = 2;
-    let mut records: Vec<(u32, String, u32, BomItemKind)> =
-        Vec::with_capacity(tree.entries.len() + 1);
+    let mut records: Vec<(u32, String, u32, BomItemKind)> = Vec::with_capacity(tree.entries.len() + 1);
     let mut total_file_bytes: u64 = 0;
 
     // Root `.` record
@@ -139,9 +135,8 @@ pub fn build_bom(tree: &FileTree, timestamp: u64) -> Result<Vec<u8>> {
 
     for entry in &tree.entries {
         let id = next_id;
-        next_id = next_id
-            .checked_add(1)
-            .ok_or_else(|| PackageError::unsupported("BOM entry count overflow"))?;
+        next_id =
+            next_id.checked_add(1).ok_or_else(|| PackageError::unsupported("BOM entry count overflow"))?;
         path_to_id.insert(entry.path.clone(), id);
     }
 
@@ -179,10 +174,7 @@ pub fn build_bom(tree: &FileTree, timestamp: u64) -> Result<Vec<u8>> {
     }
 
     // BOM Paths tree keys must be sorted by (parent_id, name_bytes).
-    records.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
-    });
+    records.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.as_bytes().cmp(b.1.as_bytes())));
 
     let ts32 = u32::try_from(timestamp).unwrap_or(u32::MAX);
     let mut leaf_pairs: Vec<(u32, u32)> = Vec::with_capacity(records.len()); // (info1_idx, key_idx)
@@ -245,19 +237,14 @@ pub fn build_bom(tree: &FileTree, timestamp: u64) -> Result<Vec<u8>> {
 /// Strictly parse and verify an Apple BOM (`BOMStore`) file.
 pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
     if bytes.len() < BOM_HEADER_SIZE {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "truncated header (fewer than 512 bytes)",
-        ));
+        return Err(PackageError::invalid_format("BOM", "truncated header (fewer than 512 bytes)"));
     }
     if &bytes[0..8] != BOM_MAGIC {
         return Err(PackageError::invalid_format("BOM", "bad BOMStore magic"));
     }
     let version = read_u32_be(bytes, 8)?;
     if version != 1 {
-        return Err(PackageError::unsupported(format!(
-            "unsupported BOM version {version}"
-        )));
+        return Err(PackageError::unsupported(format!("unsupported BOM version {version}")));
     }
     let total_blocks = read_u32_be(bytes, 12)?;
     let index_offset = read_u32_be(bytes, 16)? as usize;
@@ -272,10 +259,7 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
         .checked_add(vars_length)
         .ok_or_else(|| PackageError::invalid_format("BOM", "vars range overflow"))?;
     if index_end > bytes.len() || vars_end > bytes.len() {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "block index or variables table extends past EOF",
-        ));
+        return Err(PackageError::invalid_format("BOM", "block index or variables table extends past EOF"));
     }
 
     // Parse block table
@@ -291,10 +275,7 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
         )
         .ok_or_else(|| PackageError::invalid_format("BOM", "block table overflow"))?;
     if table_bytes > index_length {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "block pointers extend past indexLength",
-        ));
+        return Err(PackageError::invalid_format("BOM", "block pointers extend past indexLength"));
     }
 
     let mut blocks: Vec<(usize, usize)> = Vec::with_capacity(ptr_count);
@@ -307,10 +288,7 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
                 .checked_add(len)
                 .ok_or_else(|| PackageError::invalid_format("BOM", "block range overflow"))?;
             if end > bytes.len() {
-                return Err(PackageError::invalid_format(
-                    "BOM",
-                    format!("block {i} extends past EOF"),
-                ));
+                return Err(PackageError::invalid_format("BOM", format!("block {i} extends past EOF")));
             }
         }
         blocks.push((addr, len));
@@ -327,10 +305,7 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
 
     for _ in 0..var_count {
         if cur + 5 > vars_end {
-            return Err(PackageError::invalid_format(
-                "BOM",
-                "truncated BOMVar entry",
-            ));
+            return Err(PackageError::invalid_format("BOM", "truncated BOMVar entry"));
         }
         let block_idx = read_u32_be(bytes, cur)? as usize;
         let name_len = bytes[cur + 4] as usize;
@@ -357,18 +332,12 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
         .ok_or_else(|| PackageError::invalid_format("BOM", "missing required 'Paths' variable"))?;
     let (p_addr, p_len) = blocks[paths_idx];
     if p_len < 21 || &bytes[p_addr..p_addr + 4] != BOM_TREE_MAGIC {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "invalid Paths BOMTree header",
-        ));
+        return Err(PackageError::invalid_format("BOM", "invalid Paths BOMTree header"));
     }
     let root_idx = read_u32_be(bytes, p_addr + 8)? as usize;
     let path_count = read_u32_be(bytes, p_addr + 16)?;
     if root_idx == 0 || root_idx >= blocks.len() {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "Paths root node index out of range",
-        ));
+        return Err(PackageError::invalid_format("BOM", "Paths root node index out of range"));
     }
 
     // Walk the Paths tree down to leaves, parse every record, and verify path_count & structure.
@@ -385,21 +354,14 @@ pub fn verify_bom(bytes: &[u8]) -> Result<BomSummary> {
     }
     let _ = reconstruct_bom_paths(&raw_entries)?;
 
-    Ok(BomSummary {
-        path_count,
-        total_blocks,
-        variables,
-    })
+    Ok(BomSummary { path_count, total_blocks, variables })
 }
 
 /// Strictly verify a BOM and check that its recorded paths, entry types, POSIX modes,
 /// sizes, symlink targets, and POSIX `cksum` values match `tree` 1-to-1.
 pub(crate) fn verify_bom_against_tree(bytes: &[u8], tree: &FileTree) -> Result<BomSummary> {
     if bytes.len() < BOM_HEADER_SIZE {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "truncated header (fewer than 512 bytes)",
-        ));
+        return Err(PackageError::invalid_format("BOM", "truncated header (fewer than 512 bytes)"));
     }
     let summary = verify_bom(bytes)?;
 
@@ -448,10 +410,7 @@ pub(crate) fn verify_bom_against_tree(bytes: &[u8], tree: &FileTree) -> Result<B
 
     for entry in &tree.entries {
         let bom_item = bom_paths.get(&entry.path).ok_or_else(|| {
-            PackageError::invalid_format(
-                "PKG",
-                format!("BOM missing payload path '{}'", entry.path),
-            )
+            PackageError::invalid_format("PKG", format!("BOM missing payload path '{}'", entry.path))
         })?;
         let expected_perm = entry.mode & 0o7777;
         match (&entry.kind, bom_item) {
@@ -498,14 +457,7 @@ pub(crate) fn verify_bom_against_tree(bytes: &[u8], tree: &FileTree) -> Result<B
                     ));
                 }
             }
-            (
-                EntryKind::Symlink(target),
-                BomItemKind::Symlink {
-                    mode,
-                    target: bom_target,
-                    cksum,
-                },
-            ) => {
+            (EntryKind::Symlink(target), BomItemKind::Symlink { mode, target: bom_target, cksum }) => {
                 if *mode != expected_perm {
                     return Err(PackageError::invalid_format(
                         "PKG",
@@ -562,27 +514,18 @@ fn collect_bom_tree_entries(
     out: &mut Vec<ParsedBomRecord>,
 ) -> Result<()> {
     if depth > 16 {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "BOMTree depth limit exceeded",
-        ));
+        return Err(PackageError::invalid_format("BOM", "BOMTree depth limit exceeded"));
     }
     let (addr, len) = *blocks
         .get(node_idx)
         .ok_or_else(|| PackageError::invalid_format("BOM", "node index out of range"))?;
     if len < 12 {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "truncated BOMPaths node",
-        ));
+        return Err(PackageError::invalid_format("BOM", "truncated BOMPaths node"));
     }
     let is_leaf = u16::from_be_bytes([bytes[addr], bytes[addr + 1]]);
     let count = u16::from_be_bytes([bytes[addr + 2], bytes[addr + 3]]) as usize;
     if 12 + count * 8 > len {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "BOMPaths node entries exceed block length",
-        ));
+        return Err(PackageError::invalid_format("BOM", "BOMPaths node entries exceed block length"));
     }
     if is_leaf == 1 {
         for i in 0..count {
@@ -590,10 +533,7 @@ fn collect_bom_tree_entries(
             let val_idx = read_u32_be(bytes, off)? as usize;
             let key_idx = read_u32_be(bytes, off + 4)? as usize;
             if val_idx == 0 || val_idx >= blocks.len() || key_idx == 0 || key_idx >= blocks.len() {
-                return Err(PackageError::invalid_format(
-                    "BOM",
-                    "leaf entry references out-of-range block",
-                ));
+                return Err(PackageError::invalid_format("BOM", "leaf entry references out-of-range block"));
             }
             out.push(parse_bom_leaf_record(bytes, blocks, val_idx, key_idx)?);
         }
@@ -625,10 +565,7 @@ fn collect_bom_tree_entries(
         }
         Ok(())
     } else {
-        Err(PackageError::invalid_format(
-            "BOM",
-            format!("invalid BOMPaths isLeaf flag {is_leaf}"),
-        ))
+        Err(PackageError::invalid_format("BOM", format!("invalid BOMPaths isLeaf flag {is_leaf}")))
     }
 }
 
@@ -640,10 +577,7 @@ fn parse_bom_leaf_record(
 ) -> Result<ParsedBomRecord> {
     let (k_addr, k_len) = blocks[key_idx];
     if k_len < 6 {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "truncated BOMFile key block",
-        ));
+        return Err(PackageError::invalid_format("BOM", "truncated BOMFile key block"));
     }
     let parent_id = read_u32_be(bytes, k_addr)?;
     let raw_name = &bytes[k_addr + 4..k_addr + k_len];
@@ -656,10 +590,7 @@ fn parse_bom_leaf_record(
 
     let (v_addr, v_len) = blocks[val_idx];
     if v_len < 8 {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "truncated BOMPathInfo1 block",
-        ));
+        return Err(PackageError::invalid_format("BOM", "truncated BOMPathInfo1 block"));
     }
     let id = read_u32_be(bytes, v_addr)?;
     let info2_idx = read_u32_be(bytes, v_addr + 4)? as usize;
@@ -673,20 +604,12 @@ fn parse_bom_leaf_record(
     let info2 = &bytes[i2_addr..i2_addr + i2_len];
     let kind = decode_path_info2(info2)?;
 
-    Ok(ParsedBomRecord {
-        id,
-        parent_id,
-        name,
-        kind,
-    })
+    Ok(ParsedBomRecord { id, parent_id, name, kind })
 }
 
 fn decode_path_info2(buf: &[u8]) -> Result<BomItemKind> {
     if buf.len() < 23 {
-        return Err(PackageError::invalid_format(
-            "BOM",
-            "truncated BOMPathInfo2 block",
-        ));
+        return Err(PackageError::invalid_format("BOM", "truncated BOMPathInfo2 block"));
     }
     let bom_type = buf[0];
     let mode = u16::from_be_bytes([buf[4], buf[5]]) & 0o7777;
@@ -695,20 +618,14 @@ fn decode_path_info2(buf: &[u8]) -> Result<BomItemKind> {
         BOM_TYPE_DIR => Ok(BomItemKind::Dir(mode)),
         BOM_TYPE_FILE => {
             if buf.len() < 27 {
-                return Err(PackageError::invalid_format(
-                    "BOM",
-                    "truncated file BOMPathInfo2 block",
-                ));
+                return Err(PackageError::invalid_format("BOM", "truncated file BOMPathInfo2 block"));
             }
             let cksum = u32::from_be_bytes([buf[23], buf[24], buf[25], buf[26]]);
             Ok(BomItemKind::File { mode, size, cksum })
         }
         BOM_TYPE_SYMLINK => {
             if buf.len() < 31 {
-                return Err(PackageError::invalid_format(
-                    "BOM",
-                    "truncated symlink BOMPathInfo2 block",
-                ));
+                return Err(PackageError::invalid_format("BOM", "truncated symlink BOMPathInfo2 block"));
             }
             let cksum = u32::from_be_bytes([buf[23], buf[24], buf[25], buf[26]]);
             let link_len = u32::from_be_bytes([buf[27], buf[28], buf[29], buf[30]]) as usize;
@@ -734,15 +651,9 @@ fn decode_path_info2(buf: &[u8]) -> Result<BomItemKind> {
                     ),
                 ));
             }
-            Ok(BomItemKind::Symlink {
-                mode,
-                target,
-                cksum,
-            })
+            Ok(BomItemKind::Symlink { mode, target, cksum })
         }
-        other => Err(PackageError::unsupported(format!(
-            "unsupported BOM entry type {other}"
-        ))),
+        other => Err(PackageError::unsupported(format!("unsupported BOM entry type {other}"))),
     }
 }
 
@@ -752,10 +663,7 @@ fn reconstruct_bom_paths(records: &[ParsedBomRecord]) -> Result<BTreeMap<String,
 
     for rec in records {
         if by_id.insert(rec.id, rec).is_some() {
-            return Err(PackageError::invalid_format(
-                "BOM",
-                format!("duplicate BOM entry id {}", rec.id),
-            ));
+            return Err(PackageError::invalid_format("BOM", format!("duplicate BOM entry id {}", rec.id)));
         }
         if rec.parent_id == 0 {
             if rec.name != "." || !matches!(rec.kind, BomItemKind::Dir(_)) {
@@ -765,16 +673,13 @@ fn reconstruct_bom_paths(records: &[ParsedBomRecord]) -> Result<BTreeMap<String,
                 ));
             }
             if root_id.replace(rec.id).is_some() {
-                return Err(PackageError::invalid_format(
-                    "BOM",
-                    "multiple root '.' entries in BOM",
-                ));
+                return Err(PackageError::invalid_format("BOM", "multiple root '.' entries in BOM"));
             }
         }
     }
 
-    let root_id = root_id
-        .ok_or_else(|| PackageError::invalid_format("BOM", "missing root '.' entry in BOM"))?;
+    let root_id =
+        root_id.ok_or_else(|| PackageError::invalid_format("BOM", "missing root '.' entry in BOM"))?;
 
     let mut out = BTreeMap::new();
     for rec in records {
@@ -787,18 +692,12 @@ fn reconstruct_bom_paths(records: &[ParsedBomRecord]) -> Result<BTreeMap<String,
         while cur_parent != root_id {
             hops += 1;
             if hops > records.len() {
-                return Err(PackageError::invalid_format(
-                    "BOM",
-                    "cycle in BOM parent links",
-                ));
+                return Err(PackageError::invalid_format("BOM", "cycle in BOM parent links"));
             }
             let parent_rec = by_id.get(&cur_parent).ok_or_else(|| {
                 PackageError::invalid_format(
                     "BOM",
-                    format!(
-                        "BOM entry '{}' references missing parent id {}",
-                        rec.name, cur_parent
-                    ),
+                    format!("BOM entry '{}' references missing parent id {}", rec.name, cur_parent),
                 )
             })?;
             if !matches!(parent_rec.kind, BomItemKind::Dir(_)) {
@@ -814,20 +713,12 @@ fn reconstruct_bom_paths(records: &[ParsedBomRecord]) -> Result<BTreeMap<String,
         let full_path = parts.join("/");
         let cloned = match &rec.kind {
             BomItemKind::Dir(m) => BomItemKind::Dir(*m),
-            BomItemKind::File { mode, size, cksum } => BomItemKind::File {
-                mode: *mode,
-                size: *size,
-                cksum: *cksum,
-            },
-            BomItemKind::Symlink {
-                mode,
-                target,
-                cksum,
-            } => BomItemKind::Symlink {
-                mode: *mode,
-                target: target.clone(),
-                cksum: *cksum,
-            },
+            BomItemKind::File { mode, size, cksum } => {
+                BomItemKind::File { mode: *mode, size: *size, cksum: *cksum }
+            }
+            BomItemKind::Symlink { mode, target, cksum } => {
+                BomItemKind::Symlink { mode: *mode, target: target.clone(), cksum: *cksum }
+            }
         };
         if out.insert(full_path.clone(), cloned).is_some() {
             return Err(PackageError::invalid_format(
@@ -841,16 +732,8 @@ fn reconstruct_bom_paths(records: &[ParsedBomRecord]) -> Result<BTreeMap<String,
 
 enum BomItemKind {
     Dir(u16),
-    File {
-        mode: u16,
-        size: u32,
-        cksum: u32,
-    },
-    Symlink {
-        mode: u16,
-        target: String,
-        cksum: u32,
-    },
+    File { mode: u16, size: u32, cksum: u32 },
+    Symlink { mode: u16, target: String, cksum: u32 },
 }
 
 fn encode_path_info2(kind: &BomItemKind, mtime: u32) -> Vec<u8> {
@@ -881,11 +764,7 @@ fn encode_path_info2(kind: &BomItemKind, mtime: u32) -> Vec<u8> {
             buf.extend_from_slice(&cksum.to_be_bytes());
             buf.extend_from_slice(&[0u8; 8]);
         }
-        BomItemKind::Symlink {
-            mode,
-            target,
-            cksum,
-        } => {
+        BomItemKind::Symlink { mode, target, cksum } => {
             buf.push(BOM_TYPE_SYMLINK);
             buf.push(1);
             buf.extend_from_slice(&0u16.to_be_bytes());
@@ -924,11 +803,7 @@ fn build_bom_btree(builder: &mut BomBuilder, leaf_pairs: &[(u32, u32)]) -> u32 {
     }
 
     for (i, chunk) in chunks.iter().enumerate() {
-        let forward = if i + 1 < chunks.len() {
-            leaf_block_ids[i + 1]
-        } else {
-            0
-        };
+        let forward = if i + 1 < chunks.len() { leaf_block_ids[i + 1] } else { 0 };
         let backward = if i > 0 { leaf_block_ids[i - 1] } else { 0 };
         let mut node = Vec::with_capacity(BOM_BLOCK_SIZE as usize);
         node.extend_from_slice(&1u16.to_be_bytes()); // isLeaf = 1
@@ -949,16 +824,12 @@ fn build_bom_btree(builder: &mut BomBuilder, leaf_pairs: &[(u32, u32)]) -> u32 {
     // Apple BOM branch nodes store `count = N - 1` separator pairs `(child_i, max_key_of_child_i)`
     // followed by one trailing `(child_{N-1}, 0)` pointer for keys greater than the last separator.
     while level.len() > 1 {
-        let mut branch_chunks: Vec<Vec<(u32, u32)>> = level
-            .chunks(BOM_MAX_NODE_ENTRIES)
-            .map(|c| c.to_vec())
-            .collect();
+        let mut branch_chunks: Vec<Vec<(u32, u32)>> =
+            level.chunks(BOM_MAX_NODE_ENTRIES).map(|c| c.to_vec()).collect();
         // Avoid a degenerate 1-child final branch by borrowing one child from its left sibling.
         if branch_chunks.len() >= 2 && branch_chunks.last().is_some_and(|c| c.len() == 1) {
             let last_idx = branch_chunks.len() - 1;
-            let moved = branch_chunks[last_idx - 1]
-                .pop()
-                .expect("non-empty sibling");
+            let moved = branch_chunks[last_idx - 1].pop().expect("non-empty sibling");
             branch_chunks[last_idx].insert(0, moved);
         }
 
@@ -968,11 +839,7 @@ fn build_bom_btree(builder: &mut BomBuilder, leaf_pairs: &[(u32, u32)]) -> u32 {
             branch_ids.push(builder.add_block(Vec::new()));
         }
         for (i, chunk) in branch_chunks.iter().enumerate() {
-            let forward = if i + 1 < branch_chunks.len() {
-                branch_ids[i + 1]
-            } else {
-                0
-            };
+            let forward = if i + 1 < branch_chunks.len() { branch_ids[i + 1] } else { 0 };
             let backward = if i > 0 { branch_ids[i - 1] } else { 0 };
             let sep_count = (chunk.len() - 1) as u16;
             let mut node = Vec::with_capacity(BOM_BLOCK_SIZE as usize);
@@ -1030,8 +897,6 @@ pub fn posix_cksum(data: &[u8]) -> u32 {
 }
 
 fn read_u32_be(buf: &[u8], off: usize) -> Result<u32> {
-    let s = buf
-        .get(off..off + 4)
-        .ok_or_else(|| PackageError::invalid_format("BOM", "unexpected EOF"))?;
+    let s = buf.get(off..off + 4).ok_or_else(|| PackageError::invalid_format("BOM", "unexpected EOF"))?;
     Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }

@@ -25,11 +25,7 @@ pub fn validate_xml_chars(s: &str, context: &str) -> Result<()> {
 
 /// Strictly validate that `xml` is a well-formed XML 1.0 document whose single root
 /// element is named `expected_root`.
-pub fn validate_well_formed_xml(
-    xml: &str,
-    expected_root: &str,
-    format: &'static str,
-) -> Result<()> {
+pub fn validate_well_formed_xml(xml: &str, expected_root: &str, format: &'static str) -> Result<()> {
     for ch in xml.chars() {
         if !is_valid_xml_char(ch) {
             return Err(PackageError::invalid_format(
@@ -55,28 +51,22 @@ pub fn validate_well_formed_xml(
     while i < len {
         if bytes[i] == b'<' {
             if xml[i..].starts_with("<!--") {
-                let end = xml[i + 4..].find("-->").ok_or_else(|| {
-                    PackageError::invalid_format(format, "unterminated XML comment")
-                })?;
+                let end = xml[i + 4..]
+                    .find("-->")
+                    .ok_or_else(|| PackageError::invalid_format(format, "unterminated XML comment"))?;
                 if xml[i + 4..i + 4 + end].contains("--") {
-                    return Err(PackageError::invalid_format(
-                        format,
-                        "XML comment contains '--'",
-                    ));
+                    return Err(PackageError::invalid_format(format, "XML comment contains '--'"));
                 }
                 i += 4 + end + 3;
                 continue;
             }
             if xml[i..].starts_with("<![CDATA[") {
                 if stack.is_empty() {
-                    return Err(PackageError::invalid_format(
-                        format,
-                        "CDATA outside root element",
-                    ));
+                    return Err(PackageError::invalid_format(format, "CDATA outside root element"));
                 }
-                let end = xml[i + 9..].find("]]>").ok_or_else(|| {
-                    PackageError::invalid_format(format, "unterminated CDATA section")
-                })?;
+                let end = xml[i + 9..]
+                    .find("]]>")
+                    .ok_or_else(|| PackageError::invalid_format(format, "unterminated CDATA section"))?;
                 i += 9 + end + 3;
                 continue;
             }
@@ -104,10 +94,7 @@ pub fn validate_well_formed_xml(
                         }
                     }
                     let end = xml[i..].find("?>").ok_or_else(|| {
-                        PackageError::invalid_format(
-                            format,
-                            "unterminated XML processing instruction",
-                        )
+                        PackageError::invalid_format(format, "unterminated XML processing instruction")
                     })?;
                     i += end + 2;
                 }
@@ -115,10 +102,7 @@ pub fn validate_well_formed_xml(
             }
             if xml[i..].starts_with("<!DOCTYPE") {
                 if saw_root || !stack.is_empty() {
-                    return Err(PackageError::invalid_format(
-                        format,
-                        "misplaced DOCTYPE declaration",
-                    ));
+                    return Err(PackageError::invalid_format(format, "misplaced DOCTYPE declaration"));
                 }
                 i = skip_doctype(xml, i, format)?;
                 continue;
@@ -154,10 +138,7 @@ pub fn validate_well_formed_xml(
 
             // Start or self-closing tag
             if saw_root && stack.is_empty() {
-                return Err(PackageError::invalid_format(
-                    format,
-                    "multiple root XML elements",
-                ));
+                return Err(PackageError::invalid_format(format, "multiple root XML elements"));
             }
             i += 1;
             let name = parse_xml_name(xml, &mut i, format)?;
@@ -252,10 +233,7 @@ pub fn validate_well_formed_xml(
             }
             let text = &xml[text_start..i];
             if stack.is_empty() {
-                if text
-                    .bytes()
-                    .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                {
+                if text.bytes().any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
                     return Err(PackageError::invalid_format(
                         format,
                         "unexpected text outside root XML element",
@@ -263,10 +241,7 @@ pub fn validate_well_formed_xml(
                 }
             } else {
                 if text.contains("]]>") {
-                    return Err(PackageError::invalid_format(
-                        format,
-                        "illegal ']]>' in XML text content",
-                    ));
+                    return Err(PackageError::invalid_format(format, "illegal ']]>' in XML text content"));
                 }
                 validate_entity_refs(text, format)?;
             }
@@ -280,10 +255,7 @@ pub fn validate_well_formed_xml(
         ));
     }
     if let Some(unclosed) = stack.last() {
-        return Err(PackageError::invalid_format(
-            format,
-            format!("unclosed XML element <{unclosed}>"),
-        ));
+        return Err(PackageError::invalid_format(format, format!("unclosed XML element <{unclosed}>")));
     }
     Ok(())
 }
@@ -295,9 +267,9 @@ pub fn unescape_xml(input: &str, format: &'static str) -> Result<String> {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after = &rest[amp + 1..];
-        let semi = after.find(';').ok_or_else(|| {
-            PackageError::invalid_format(format, "unterminated XML entity reference")
-        })?;
+        let semi = after
+            .find(';')
+            .ok_or_else(|| PackageError::invalid_format(format, "unterminated XML entity reference"))?;
         let ent = &after[..semi];
         match ent {
             "amp" => out.push('&'),
@@ -317,14 +289,9 @@ pub fn unescape_xml(input: &str, format: &'static str) -> Result<String> {
                         format!("invalid numeric XML character reference '&{ent};'"),
                     )
                 })?;
-                let ch = char::from_u32(code)
-                    .filter(|&c| is_valid_xml_char(c))
-                    .ok_or_else(|| {
-                        PackageError::invalid_format(
-                            format,
-                            format!("illegal XML character reference '&{ent};'"),
-                        )
-                    })?;
+                let ch = char::from_u32(code).filter(|&c| is_valid_xml_char(c)).ok_or_else(|| {
+                    PackageError::invalid_format(format, format!("illegal XML character reference '&{ent};'"))
+                })?;
                 out.push(ch);
             }
             _ => {
@@ -361,10 +328,7 @@ fn parse_xml_name(xml: &str, i: &mut usize, format: &'static str) -> Result<Stri
             *i = start + ch.len_utf8();
         }
         _ => {
-            return Err(PackageError::invalid_format(
-                format,
-                "invalid XML element or attribute name",
-            ));
+            return Err(PackageError::invalid_format(format, "invalid XML element or attribute name"));
         }
     }
     for (off, ch) in chars {
@@ -419,10 +383,7 @@ fn parse_xml_decl(xml: &str, i: &mut usize, format: &'static str) -> Result<()> 
             *i += 1;
         }
         if *i >= len {
-            return Err(PackageError::invalid_format(
-                format,
-                "unterminated value in XML declaration",
-            ));
+            return Err(PackageError::invalid_format(format, "unterminated value in XML declaration"));
         }
         let val = xml[val_start..*i].to_string();
         *i += 1;
@@ -431,10 +392,7 @@ fn parse_xml_decl(xml: &str, i: &mut usize, format: &'static str) -> Result<()> 
 
     // XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>'
     let version = parse_decl_attr(i, "version")?;
-    if !version.starts_with("1.")
-        || version.len() < 3
-        || !version[2..].bytes().all(|b| b.is_ascii_digit())
-    {
+    if !version.starts_with("1.") || version.len() < 3 || !version[2..].bytes().all(|b| b.is_ascii_digit()) {
         return Err(PackageError::invalid_format(
             format,
             format!("invalid XML declaration version '{version}'"),
@@ -451,10 +409,7 @@ fn parse_xml_decl(xml: &str, i: &mut usize, format: &'static str) -> Result<()> 
             return Ok(());
         }
         if *i == saved {
-            return Err(PackageError::invalid_format(
-                format,
-                "malformed XML declaration",
-            ));
+            return Err(PackageError::invalid_format(format, "malformed XML declaration"));
         }
         // Peek next attribute name
         let mut peek = *i;
@@ -463,9 +418,7 @@ fn parse_xml_decl(xml: &str, i: &mut usize, format: &'static str) -> Result<()> 
         if next_name == "encoding" && !saw_encoding && !saw_standalone {
             let enc = parse_decl_attr(i, "encoding")?;
             let valid_enc = enc.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && enc
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+                && enc.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
             if !valid_enc {
                 return Err(PackageError::invalid_format(
                     format,
@@ -514,8 +467,5 @@ fn skip_doctype(xml: &str, mut i: usize, format: &'static str) -> Result<usize> 
         }
         i += 1;
     }
-    Err(PackageError::invalid_format(
-        format,
-        "unterminated DOCTYPE declaration",
-    ))
+    Err(PackageError::invalid_format(format, "unterminated DOCTYPE declaration"))
 }
