@@ -1,6 +1,16 @@
 // A message to another process and back, over and over. Same source on both sides.
 //   rtt [runs] [round trips per run] [pause in us before each call]
+// Built with -DRAW it traps into the kernel itself, as Apple's own library does.
 #include "../tests/t.h"
+#ifdef RAW
+#include "../tests/svc.h"
+static mach_msg_return_t trap(mach_msg_header_t *h, uint64_t option, uint32_t send, uint32_t room, mach_port_t from) {
+  return (mach_msg_return_t)svc(-47, (long)h, (long)(option | SEND_TO_QUEUE), (long)PAIR(h->msgh_bits, send),
+                                (long)PAIR(h->msgh_remote_port, h->msgh_local_port), (long)PAIR(0, h->msgh_id), (long)PAIR(0, from),
+                                (long)PAIR(room, 0), 0).r;
+}
+#define mach_msg(h, option, send, room, from, ms, notify) trap(h, option, send, room, from)
+#endif
 
 #define me mach_task_self()
 

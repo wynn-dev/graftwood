@@ -102,6 +102,7 @@ static void *context(ucontext_t *uc, uint32_t magic) {
 static void regs(struct gw_mcontext *m, ucontext_t *uc, bool back) {
   mcontext_t *l = &uc->uc_mcontext;
   struct fpsimd_context *f = context(uc, FPSIMD_MAGIC);
+  if (!f) __builtin_unreachable();  // Linux always saves them
   if (back) {
     memcpy(l->regs, m->__ss.__x, 31 * 8);
     l->sp = m->__ss.__sp;
