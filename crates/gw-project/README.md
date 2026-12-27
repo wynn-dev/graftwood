@@ -1,14 +1,16 @@
 # gw-project
 
-Read a project without running its scripts, invoking Swift or contacting a registry. Run these commands from `crates/gw-project`.
+Read a project without running its scripts, invoking Swift or contacting a registry. Use [`gw project`](../../README.md#use-it) from your checkout.
 
 ```sh
-cargo run --example project -- Demo.xcodeproj --configuration Debug SDKROOT=iphoneos
-cargo run --example project -- Demo.xcworkspace --json --arch arm64 CURRENT_PROJECT_VERSION=42
-cargo run --example project -- Demo.xctestplan
+gw project Demo.xcodeproj --configuration Debug SDKROOT=iphoneos
+gw project Demo.xcworkspace --json --arch arm64 CURRENT_PROJECT_VERSION=42
+gw project Demo.xctestplan
 ```
 
-`read(path, &Options)` returns a serializable `Workspace`. Its text display lists targets, settings, phases, inputs, packages, shared schemes and test plans. Select a configuration explicitly or use the project's default. Scheme actions expose their own configuration names. Pass the desired build entries' target IDs to `ordered_targets` for prerequisite-first order. Project order and phase order are preserved separately. Files are relative to the project root unless absolute or rooted at a build variable such as `$(SDKROOT)`.
+With `--json`, the result is in `workspace` for both projects and workspaces, or in `test_plan` for a standalone test plan. Each target lists settings that need external inputs under `needs_sdk`.
+
+In Rust, `read(path, &Options)` returns a serializable `Workspace`. Its text display lists targets, settings, phases, inputs, packages, shared schemes and test plans. Select a configuration explicitly or use the project's default. Scheme actions expose their own configuration names. Pass the desired build entries' target IDs to `ordered_targets` for prerequisite-first order. Project order and phase order are preserved separately. Files are relative to the project root unless absolute or rooted at a build variable such as `$(SDKROOT)`.
 
 The reader applies project xcconfig, project inline settings, target xcconfig, target inline settings and command-line overrides in that order. Use `--default-sdk` for a destination when a target leaves its SDK unspecified or automatic. Pass `SDKROOT=...` to force one. The SDK selector stays symbolic. Unknown variables remain visible in the result. `needs_sdk` identifies external inputs and settings with possible toolchain additions. An inherited list shows the portion supplied by the project. Build directories, compiler and platform defaults, test plug-ins and the final link environment require the user's installation and build context.
 
@@ -22,6 +24,14 @@ Package references, product names and lockfile pins are inputs for a later resol
 - Synchronized folders support target membership exceptions, localized groups and explicit folder references. Custom file types and per-phase exception sets are rejected. File classification covers common source formats and bundles. Other ordinary files go into resources. Membership is compared as a multiset within each phase.
 
 ## Check the reference projects on Linux
+
+Run from `crates/gw-project`. The [pinned comparison](tests/pinned.rs) checks target, scheme and configuration names, file membership by build phase and 2,178 project, xcconfig and command-line setting values against Xcode 27.3. After path and whitespace normalization, 2,168 values match. The test checks each of the ten remaining differences and requires the reader to flag the setting in `needs_sdk`.
+
+| Target | Configuration | What Xcode changes |
+|---|---|---|
+| Both NetNewsWire test targets | Debug and Release | Adds the testing plug-in path to `OTHER_SWIFT_FLAGS` and platform-specific framework paths to `LD_RUNPATH_SEARCH_PATHS` |
+| NetNewsWireTests | Debug | Changes `DEBUG_INFORMATION_FORMAT` from `dwarf` to `dwarf-with-dsym` |
+| IceCubesApp | Release | Turns off `ENABLE_PREVIEWS` |
 
 ```sh
 cargo test --all-targets

@@ -346,6 +346,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "gw-project",
  "openssl",
  "plist",
  "serde_json",

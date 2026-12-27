@@ -1,4 +1,4 @@
-//! Signs, notarizes, staples and verifies Mac code without Apple's tools.
+//! Reads Xcode projects and signs, notarizes, staples and verifies Mac code without Apple's tools.
 
 mod blob;
 mod bundle;
@@ -11,6 +11,7 @@ mod http;
 mod identity;
 mod macho;
 pub mod notarize;
+pub mod project;
 pub mod report;
 mod requirement;
 mod seal;
