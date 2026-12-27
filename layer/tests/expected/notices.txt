@@ -1,0 +1,75 @@
+
+== dead name
+request MACH_NOTIFY_DEAD_NAME on p -> 0x0 previous none
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+notice id 72 bits 0x1200 size 36 remote 0
+next() -> 0x0
+m.dead.not_port == p = 1
+p: type 0x100000 send 0 receive 0 once 0 set 0 dead 2
+mach_port_deallocate(me, p) -> 0x0
+mach_port_deallocate(me, p) -> 0x0
+p: no such name (0xf)
+request MACH_NOTIFY_DEAD_NAME on p -> 0x4 previous none
+request MACH_NOTIFY_DEAD_NAME on p -> 0x4 previous none
+notice id 71 bits 0x1200 size 24 remote 0
+next() -> 0x0
+m.dead.not_port == p = 0
+p: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+
+== a request that is cancelled or outlived
+request MACH_NOTIFY_DEAD_NAME on p -> 0x0 previous none
+request MACH_NOTIFY_DEAD_NAME on p -> 0x0 previous yes
+notice id 71 bits 0x1200 size 24 remote 0
+next() -> 0x0
+mach_port_request_notification(me, p, MACH_NOTIFY_DEAD_NAME, 0, MACH_PORT_NULL, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) -> 0x0
+prev != 0 = 1
+notice id 71 bits 0x1200 size 24 remote 0
+next() -> 0x0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+notice id 71 bits 0x1200 size 24 remote 0
+next() -> 0x0
+
+== no senders
+request MACH_NOTIFY_NO_SENDERS on p -> 0x0 previous none
+notice id 70 bits 0x1200 size 36 remote 0
+next() -> 0x0
+mach_port_deallocate(me, p) -> 0x0
+next() -> 0x10004003
+mach_port_deallocate(me, p) -> 0x0
+next() -> 0x10004003
+m.none.not_count = 0
+request MACH_NOTIFY_NO_SENDERS on p -> 0x0 previous none
+notice id 70 bits 0x1200 size 36 remote 0
+next() -> 0x0
+send_small(p, MACH_MSG_TYPE_MAKE_SEND, 0, 0, 1, 1, 0, 0) -> 0x0
+request MACH_NOTIFY_NO_SENDERS on p -> 0x0 previous none
+recv_small(p, &s, 0, 0) -> 0x0
+notice id 70 bits 0x1200 size 36 remote 0
+next() -> 0x0
+m.none.not_count = 3
+
+== send-once
+mach_port_extract_right(me, n, MACH_MSG_TYPE_MAKE_SEND_ONCE, &once, &t) -> 0x0
+mach_port_deallocate(me, once) -> 0x0
+notice id 71 bits 0x1200 size 24 remote 0
+next() -> 0x0
+send_small(p, MACH_MSG_TYPE_COPY_SEND, n, MACH_MSG_TYPE_MAKE_SEND_ONCE, 1, 1, 0, 0) -> 0x0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+notice id 71 bits 0x1200 size 24 remote 0
+next() -> 0x0
+
+== port destroyed
+request MACH_NOTIFY_PORT_DESTROYED on p -> 0x0 previous none
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+notice id 69 bits 0x80001200 size 40 remote 0
+next() -> 0x0
+m.h.msgh_bits = 0x80001200
+m.destroyed.not_port.name == p = 1
+m.destroyed.not_port.disposition = 16
+p: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+
+== must fail
+request MACH_NOTIFY_DEAD_NAME on 0x4242403 -> 0xf previous none
+request MACH_NOTIFY_NO_SENDERS on only -> 0xf previous none
+request 12345 on r -> 0x12 previous none
+mach_port_request_notification(me, r, MACH_NOTIFY_NO_SENDERS, 0, 0x4242403, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) -> 0xf

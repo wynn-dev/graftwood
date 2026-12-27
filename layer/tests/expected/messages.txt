@@ -1,0 +1,120 @@
+
+== kinds of send right
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 11, 0, 0) -> 0x0
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 1 value 11
+p: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+send_small(p, MACH_MSG_TYPE_MAKE_SEND, 0, 0, 2, 22, 0, 0) -> 0x0
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 2 value 22
+send_small(p, MACH_MSG_TYPE_MAKE_SEND_ONCE, 0, 0, 3, 33, 0, 0) -> 0x0
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1200 size 28 local same remote null id 3 value 33
+send_small(p, MACH_MSG_TYPE_MOVE_SEND, 0, 0, 4, 44, 0, 0) -> 0x0
+p after move: type 0x20000 send 0 receive 1 once 0 set 0 dead 0
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 4 value 44
+
+== reply port
+send_small(p, MACH_MSG_TYPE_COPY_SEND, reply, MACH_MSG_TYPE_MAKE_SEND_ONCE, 5, 55, 0, 0) -> 0x0
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1112 size 28 local same remote other id 5 value 55
+reply right: type 0x40000 send 0 receive 0 once 1 set 0 dead 0
+send_small(once, MACH_MSG_TYPE_MOVE_SEND_ONCE, 0, 0, 105, 56, 0, 0) -> 0x0
+reply right: no such name (0xf)
+recv_small(reply, &m, 0, 0) -> 0x0
+  bits 0x1200 size 28 local same remote null id 105 value 56
+send_small(p, MACH_MSG_TYPE_COPY_SEND, reply, MACH_MSG_TYPE_MAKE_SEND, 6, 66, 0, 0) -> 0x0
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1111 size 28 local same remote same id 6 value 66
+reply: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+
+== send and receive in one call
+mach_msg(&both.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof(small_t), sizeof both, p, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 7 value 77
+
+== bad sends
+send_small(0, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, 0, 0) -> 0x10000003
+send_small(MACH_PORT_DEAD, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, 0, 0) -> 0x10000003
+send_small(0x4242403, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, 0, 0) -> 0x10000003
+send_small(reply, MACH_MSG_TYPE_MOVE_SEND_ONCE, 0, 0, 1, 1, 0, 0) -> 0x10000003
+send_small(p, 0, 0, 0, 1, 1, 0, 0) -> 0x10000010
+send_small(p, MACH_MSG_TYPE_MOVE_RECEIVE, 0, 0, 1, 1, 0, 0) -> 0x10000010
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0x4242403, MACH_MSG_TYPE_COPY_SEND, 1, 1, 0, 0) -> 0x10000009
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0x4242403, 0, 1, 1, 0, 0) -> 0x10000010
+mach_msg(&s.h, MACH_SEND_MSG, 8, 0, 0, 0, 0) -> 0x10000008
+mach_msg(&s.h, MACH_SEND_MSG, 26, 0, 0, 0, 0) -> 0x10000008
+count(p) = 0
+
+== bad receives
+recv_small(0, &m, MACH_RCV_TIMEOUT, 0) -> 0x10004002
+recv_small(0x4242403, &m, MACH_RCV_TIMEOUT, 0) -> 0x10004002
+recv_small(sendonly, &m, MACH_RCV_TIMEOUT, 0) -> 0x10004002
+send_small(sendonly, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, 0, 0) -> 0x10000003
+recv_small(p, &m, MACH_RCV_TIMEOUT, 0) -> 0x10004003
+recv_small(p, &m, MACH_RCV_TIMEOUT, 40) -> 0x10004003
+dt >= 39 && dt < 2000 = 1
+
+== buffer too small
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 8, 88, 0, 0) -> 0x0
+mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_LARGE, 0, sizeof(mach_msg_header_t), p, 0, 0) -> 0x10004004
+m.h.msgh_size = 28
+count(p) = 1
+mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof(mach_msg_header_t), p, 0, 0) -> 0x10004004
+count(p) = 0
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 8, 89, 0, 0) -> 0x0
+mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof(small_t), p, 0, 0) -> 0x10004004
+count(p) = 0
+
+== full queue
+sent = 5
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, MACH_SEND_TIMEOUT, 30) -> 0x10000004
+send_small(p, MACH_MSG_TYPE_MAKE_SEND_ONCE, 0, 0, 500, 500, MACH_SEND_TIMEOUT, 0) -> 0x0
+count(p) = 6
+recv_small(p, &m, 0, 0) -> 0x0
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, MACH_SEND_TIMEOUT, 0) -> 0x10000004
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 501, 501, 0, 0) -> 0x0
+order: 2 3 4 500 501
+send_small(dying, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, 0, 0) -> 0x0
+dying: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+
+== a waiting receiver
+recv_small(p, &m, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 60 value 61
+recv_small(gone, &m, 0, 0) -> 0x10004006
+
+== trailers
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 9, 99, 0, 0) -> 0x0
+recv_small(p, &m, 0, 0) -> 0x0
+tr->msgh_trailer_type = 0
+tr->msgh_trailer_size = 8
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 9, 99, 0, 0) -> 0x0
+recv_small(p, &m, MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT) | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0), 0) -> 0x0
+tr->msgh_trailer_size = 52
+tr->msgh_seqno = 23
+tr->msgh_sender.val[0] == geteuid() = 1
+tr->msgh_sender.val[1] == getegid() = 1
+tr->msgh_audit.val[1] == geteuid() = 1
+tr->msgh_audit.val[5] == (unsigned)getpid() = 1
+send_small(p, MACH_MSG_TYPE_COPY_SEND, 0, 0, 9, 99, 0, 0) -> 0x0
+recv_small(p, &m, MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_SEQNO), 0) -> 0x0
+tr->msgh_trailer_size = 12
+tr->msgh_seqno = 24
+
+== sets
+recv_small(set, &m, MACH_RCV_TIMEOUT, 10) -> 0x10004003
+send_small(b, MACH_MSG_TYPE_COPY_SEND, 0, 0, 10, 1, 0, 0) -> 0x0
+recv_small(set, &m, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 10 value 1
+send_small(a, MACH_MSG_TYPE_COPY_SEND, 0, 0, 10, 2, 0, 0) -> 0x0
+recv_small(a, &m, MACH_RCV_TIMEOUT, 0) -> 0x0
+recv_small(set, &m, 0, 0) -> 0x0
+  bits 0x1100 size 28 local same remote null id 60 value 61
+send_small(set, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 1, 0, 0) -> 0x10000003
+send_small(set, MACH_MSG_TYPE_MAKE_SEND, 0, 0, 1, 1, 0, 0) -> 0x10000003
+
+== a larger body
+mach_msg(h, MACH_SEND_MSG, BIG, 0, 0, 0, 0) -> 0x0
+mach_msg((void *)in, MACH_RCV_MSG, 0, BIG + 200, p, 0, 0) -> 0x0
+((mach_msg_header_t *)in)->msgh_size = 200000
+memcmp(in + sizeof *h, big + sizeof *h, BIG - sizeof *h) = 0

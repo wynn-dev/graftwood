@@ -1,0 +1,105 @@
+
+== install and raise
+install(SIGUSR1, hit, 0, none) -> 0
+raise(SIGUSR1) -> 0
+hits = 1
+last = 30
+kill(getpid(), SIGUSR1) -> 0
+hits = 2
+sigaction(SIGUSR1, 0, &o) -> 0
+o.sa_handler == hit = 1
+o.sa_flags = 0x0
+o.sa_mask = 0x0
+install(SIGUSR1, hit, SA_RESETHAND, none) -> 0
+o.sa_handler == SIG_DFL = 1
+o.sa_flags = 0x0
+signal(SIGUSR1, hit) == SIG_DFL = 1
+signal(SIGUSR1, hit) == hit = 1
+o.sa_flags = 0x2
+
+== must fail
+install(SIGKILL, hit, 0, none) -> -1 errno 22
+install(SIGSTOP, SIG_IGN, 0, none) -> -1 errno 22
+install(0, hit, 0, none) -> -1 errno 22
+install(32, hit, 0, none) -> -1 errno 22
+kill(getpid(), 99) -> -1 errno 22
+kill(999999, 0) -> -1 errno 3
+kill(getpid(), 0) -> 0
+sigprocmask(77, &none, 0) -> -1 errno 22
+raise(99) -> -1 errno 22
+(long)signal(99, hit) = -1
+
+== masks
+s = 0x60000000
+sigprocmask(SIG_BLOCK, &s, &old) -> 0
+old = 0x0
+hits = 0
+sigpending(&old) -> 0
+old = 0x60000000
+sigprocmask(SIG_UNBLOCK, &s, 0) -> 0
+hits = 2
+order 31 30
+sigprocmask(SIG_SETMASK, &s, 0) -> 0
+sigprocmask(SIG_SETMASK, &none, &old) -> 0
+old = 0xfffefeff
+nest_seen = 0
+nest_mask = 3
+hits = 3
+sigsuspend(&none) -> -1 errno 4
+hits = 1
+old = 0x20000000
+(long)r = 30
+hits = 1
+
+== what the handler is told
+info.si_signo = 30
+info.si_code = 0
+info.si_pid == getpid() = 1
+info.si_uid == getuid() = 1
+info.si_code = 1
+info.si_status = 5
+info.si_pid == pid = 1
+
+== alternate stack
+sigaltstack(&st, 0) -> 0
+sigaltstack(0, &was) -> 0
+was.ss_sp == alt && was.ss_size == SIGSTKSZ = 1
+was.ss_flags = 0
+on_alt = 1
+alt_flags = 1
+on_alt = 0
+sigaltstack(&st, 0) -> -1 errno 12
+sigaltstack(&st, 0) -> -1 errno 12
+sigaltstack(&st, 0) -> 0
+sigaltstack(0, &was) -> 0
+was.ss_flags = 4
+
+== interrupted calls
+read(fd[0], &c, 1) -> -1 errno 4
+read(fd[0], &c, 1) -> 1
+recv_small(p, &m, MACH_RCV_TIMEOUT, 100) -> 0x10004003
+recv_small(p, &m, MACH_RCV_TIMEOUT | MACH_RCV_INTERRUPT, 1000) -> 0x10004005
+recv_small(p, &m, MACH_RCV_TIMEOUT, 100) -> 0x10004003
+recv_small(p, &m, MACH_RCV_TIMEOUT | MACH_RCV_INTERRUPT, 1000) -> 0x10004005
+
+== faults
+read nowhere: signal 11 code 2 address right
+write to read-only memory: signal 10 code 1 address right
+read forbidden memory: signal 10 code 1 address right
+read unmapped memory: signal 11 code 2 address right
+
+== default actions
+term: exited 0 code 0 signal 15
+abort: exited 0 code 0 signal 6
+emt: exited 0 code 0 signal 7
+info: exited 1 code 9 signal 0
+child: exited 1 code 9 signal 0
+urgent: exited 1 code 9 signal 0
+usr2: exited 1 code 9 signal 0
+ignored hup: exited 1 code 9 signal 0
+
+== alarm
+setitimer(ITIMER_REAL, &it, 0) -> 0
+usleep(500000) -> -1 errno 4
+hits = 1
+last == SIGALRM = 1

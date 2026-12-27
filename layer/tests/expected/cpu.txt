@@ -1,0 +1,23 @@
+
+== a bad load, carried on elsewhere
+call(bad_load, 16) = 55
+at == (uint64_t)(uintptr_t)bad_load = 1
+x0 = 16
+x7 = 777
+far_ = 16
+v3 = 0x4008000000000000
+lr != 0 = 1
+
+== a breakpoint, stepped over
+call(trap_here, 1) = 66
+info.si_signo = 5
+info.si_code = 0
+at == (uint64_t)(uintptr_t)trap_here = 1
+(uint64_t)(uintptr_t)info.si_addr == at = 1
+
+== an undefined instruction, stepped over
+call(bad_word, 1) = 77
+info.si_signo = 4
+info.si_code = 2
+at == (uint64_t)(uintptr_t)bad_word = 1
+(uint64_t)(uintptr_t)info.si_addr == at = 1

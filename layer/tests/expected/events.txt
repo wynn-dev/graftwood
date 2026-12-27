@@ -1,0 +1,120 @@
+kq >= 0 = 1
+empty: 0
+
+== read and write
+set((uintptr_t)fd[0], EVFILT_READ, EV_ADD, 0, 0, (void *)1) -> 0
+nothing yet: 0
+five bytes: 1 [filter -1 flags 0x1 fflags 0x0 data 5 udata 1]
+still five: 1 [filter -1 flags 0x1 fflags 0x0 data 5 udata 1]
+three left: 1 [filter -1 flags 0x1 fflags 0x0 data 3 udata 1]
+drained: 0
+set((uintptr_t)fd[1], EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, (void *)2) -> 0
+kevent(kq, 0, 0, &w, 1, &zero) = 1
+w.filter = -2
+w.data > 0 = 1
+one shot is gone: 0
+set((uintptr_t)fd[1], EVFILT_WRITE, EV_DELETE, 0, 0, 0) -> -1 errno 2
+end of file: 1 [filter -1 flags 0x8001 fflags 0x0 data 2 udata 1]
+closed: 0
+set((uintptr_t)sv[0], EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, (void *)3) -> 0
+clear, first: 1 [filter -1 flags 0x21 fflags 0x0 data 3 udata 3]
+clear, again: 0
+clear, more came: 1 [filter -1 flags 0x21 fflags 0x0 data 5 udata 3]
+set((uintptr_t)sv[0], EVFILT_READ, EV_DISABLE, 0, 0, (void *)3) -> 0
+disabled: 0
+set((uintptr_t)sv[0], EVFILT_READ, EV_ENABLE, 0, 0, (void *)4) -> 0
+enabled: 1 [filter -1 flags 0x21 fflags 0x0 data 6 udata 4]
+set((uintptr_t)sv[0], EVFILT_READ, EV_DELETE, 0, 0, 0) -> 0
+set((uintptr_t)sv[0], EVFILT_READ, EV_ADD | EV_DISPATCH, 0, 0, (void *)5) -> 0
+dispatch: 1 [filter -1 flags 0x81 fflags 0x0 data 6 udata 5]
+dispatch, again: 0
+set((uintptr_t)sv[0], EVFILT_READ, EV_ENABLE | EV_DISPATCH, 0, 0, (void *)5) -> 0
+dispatch, enabled: 1 [filter -1 flags 0x81 fflags 0x0 data 6 udata 5]
+set((uintptr_t)fileno(f), EVFILT_READ, EV_ADD, 0, 0, (void *)6) -> 0
+a file: 1 [filter -1 flags 0x1 fflags 0x0 data 6 udata 6]
+
+== errors
+set(999, EVFILT_READ, EV_ADD, 0, 0, 0) -> -1 errno 9
+set(1, EVFILT_USER, EV_ENABLE, 0, 0, 0) -> -1 errno 2
+set(1, EVFILT_USER, EV_DELETE, 0, 0, 0) -> -1 errno 2
+set(1, -99, EV_ADD, 0, 0, 0) -> -1 errno 22
+kevent(999, 0, 0, 0, 0, 0) -> -1 errno 9
+kevent(kq, two, 2, out, 4, 0) = 2
+flags 0x4041 data 0 / flags 0x4002 data 2
+set(5, EVFILT_USER, EV_DELETE, 0, 0, 0) -> 0
+kevent(kq, 0, 0, out, 4, &negative) -> -1 errno 22
+
+== user events
+set(1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, (void *)7) -> 0
+not triggered: 0
+set(1, EVFILT_USER, 0, NOTE_TRIGGER | NOTE_FFOR | 0x5, 0, (void *)7) -> 0
+triggered: 1 [filter -10 flags 0x21 fflags 0x5 data 0 udata 7]
+cleared: 0
+set(1, EVFILT_USER, 0, NOTE_FFCOPY | 0x30, 0, (void *)7) -> 0
+set(1, EVFILT_USER, 0, NOTE_TRIGGER | NOTE_FFAND | 0x10, 0, (void *)7) -> 0
+and: 1 [filter -10 flags 0x21 fflags 0x10 data 0 udata 7]
+from a thread: 1 [filter -10 flags 0x21 fflags 0x10 data 0 udata 8]
+set(1, EVFILT_USER, EV_DELETE, 0, 0, 0) -> 0
+
+== timers
+set(1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, 30, (void *)9) -> 0
+too early: 0
+once: 1 [filter -7 flags 0x31 fflags 0x0 data 1 udata 9]
+now_ms() - t0 >= 29 = 1
+only once: 0
+set(2, EVFILT_TIMER, EV_ADD, NOTE_USECONDS, 10000, (void *)10) -> 0
+kevent(kq, 0, 0, &k, 1, &zero) = 1
+k.data >= 4 && k.data <= 40 = 1
+set(2, EVFILT_TIMER, EV_DELETE, 0, 0, 0) -> 0
+set(3, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_ABSOLUTE | NOTE_USECONDS, tv.tv_sec * 1000000 + tv.tv_usec + 30000, 0) -> 0
+kevent(kq, 0, 0, &k, 1, 0) = 1
+now_ms() - t0 >= 28 && now_ms() - t0 < 2000 = 1
+set(4, EVFILT_TIMER, EV_ADD, NOTE_SECONDS | NOTE_USECONDS, 1, 0) -> -1 errno 22
+
+== processes
+set((uintptr_t)pid, EVFILT_PROC, EV_ADD, NOTE_EXIT | NOTE_EXITSTATUS, 0, (void *)11) -> 0
+child: 1 [filter -5 flags 0x8031 fflags 0x84000000 data 768 udata 11]
+waitpid(pid, &st, 0) == pid = 1
+WEXITSTATUS(st) = 3
+set(999999, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0) -> -1 errno 3
+
+== signals
+set(SIGUSR1, EVFILT_SIGNAL, EV_ADD, 0, 0, (void *)12) -> 0
+ignored signal: 1 [filter -6 flags 0x21 fflags 0x0 data 1 udata 12]
+handled twice: 1 [filter -6 flags 0x21 fflags 0x0 data 2 udata 12]
+cleared: 0
+set(SIGUSR1, EVFILT_SIGNAL, EV_DELETE, 0, 0, 0) -> 0
+set(99, EVFILT_SIGNAL, EV_ADD, 0, 0, 0) -> 0
+
+== messages
+set(ps, EVFILT_MACHPORT, EV_ADD, 0, 0, (void *)13) -> 0
+kevent(kq, 0, 0, &k, 1, &zero) = 0
+kevent(kq, 0, 0, &k, 1, &zero) = 1
+filter -8 flags 0x1 fflags 0x0 ident is set 1 data is port 1 udata 13
+recv_small(ps, &m, MACH_RCV_TIMEOUT, 0) -> 0x0
+m.v = 71
+kevent(kq, 0, 0, &k, 1, &zero) = 0
+kevent(kq, 0, 0, &k, 1, &two_s) = 1
+k.data == (long)p = 1
+set(ps, EVFILT_MACHPORT, EV_DELETE, 0, 0, 0) -> 0
+set(0x4242403, EVFILT_MACHPORT, EV_ADD, 0, 0, 0) -> -1 errno 2
+kevent64(kq, &k6, 1, 0, 0, 0, 0) -> -1 errno 22
+kevent64(kq, &k6, 1, 0, 0, 0, 0) -> 0
+kevent64(kq, &k6, 1, 0, 0, 0, 0) -> 0
+kevent64(kq, 0, 0, &k6, 1, 0, &two_s) = 1
+filter -10 flags 0x1 udata 14
+kevent64(kq, &k6, 1, 0, 0, 0, 0) -> 0
+kevent(kq, 0, 0, &k, 1, &zero) -> -1 errno 22
+kevent_qos(kq, &q, 1, 0, 0, 0, 0, 0) -> 0
+kevent_qos(kq, 0, 0, &got, 1, 0, 0, KEVENT_FLAG_IMMEDIATE) = 1
+filter -8 flags 0x1 fflags 0x0 udata 15 id 80 value 81 ext0 1 ext1 36
+kevent_qos(kq, 0, 0, &got, 1, 0, 0, KEVENT_FLAG_IMMEDIATE) = 0
+
+== a queue inside a queue
+set((uintptr_t)inner, EVFILT_READ, EV_ADD, 0, 0, (void *)15) -> 0
+inner is quiet: 0
+kevent(kq, 0, 0, &k, 1, &two_s) = 1
+k.ident == (uintptr_t)inner = 1
+
+== a child does not inherit queues
+kevent(inner, 0, 0, &k, 1, &zero) -> -1 errno 9

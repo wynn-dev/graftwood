@@ -1,0 +1,64 @@
+task_set_special_port(me, TASK_BOOTSTRAP_PORT, server) -> 0x0
+
+== a child starts with its own names
+recv_small(server, &m, MACH_RCV_TIMEOUT, 0) != 0 = 1
+send_small(up, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, getpid(), 0, 0) -> 0x0
+recv_small(server, &m, 0, 0) -> 0x0
+m.v == pid = 1
+waitpid(pid, &st, 0) == pid = 1
+child: exited 1 code 0 signal 0
+
+== a thousand calls
+bad = 0
+waitpid(pid, &st, 0) == pid = 1
+child: exited 1 code 0 signal 0
+
+== memory and a right from another process
+mach_msg(&q.h, MACH_RCV_MSG | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT), 0, sizeof q, server, 0, 0) -> 0x0
+q.o.size = 70000
+bad = 0
+((mach_msg_audit_trailer_t *)&q.t)->msgh_audit.val[5] == (unsigned)pid = 1
+the child's port: type 0x10000 send 1 receive 0 once 0 set 0 dead 0
+send_small(q.p.name, MACH_MSG_TYPE_COPY_SEND, 0, 0, 0, 808, 0, 0) -> 0x0
+waitpid(pid, &st, 0) == pid = 1
+child: exited 1 code 0 signal 0
+
+== the owner of a port is killed
+recv_small(server, &m, 0, 0) -> 0x0
+his: type 0x10000 send 1 receive 0 once 0 set 0 dead 0
+mach_port_request_notification(me, his, MACH_NOTIFY_DEAD_NAME, 0, note, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) -> 0x0
+send_small(his, MACH_MSG_TYPE_COPY_SEND, 0, 0, 0, 0, 0, 0) -> 0x0
+mach_msg(&dn.d.not_header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof dn, note, 3000, 0) -> 0x0
+dn.d.not_header.msgh_id = 72
+dn.d.not_port == his = 1
+his: type 0x100000 send 0 receive 0 once 0 set 0 dead 2
+send_small(his, MACH_MSG_TYPE_COPY_SEND, 0, 0, 0, 0, 0, 0) -> 0x10000003
+waitpid(pid, &st, 0) == pid = 1
+child: exited 0 code 0 signal 9
+
+== a caller learns that nobody will answer
+recv_small(server, &m, 0, 0) -> 0x0
+send_small(m.h.msgh_remote_port, MACH_MSG_TYPE_COPY_SEND, r, MACH_MSG_TYPE_MAKE_SEND_ONCE, 9, 0, 0, 0) -> 0x0
+recv_small(r, &m, MACH_RCV_TIMEOUT, 3000) -> 0x0
+m.h.msgh_id = 71
+waitpid(pid, &st, 0) == pid = 1
+child: exited 1 code 7 signal 0
+
+== a message outlives its sender
+waitpid(pid, &st, 0) == pid = 1
+child: exited 1 code 0 signal 0
+recv_small(server, &m, MACH_RCV_TIMEOUT, 1000) -> 0x0
+m.v = 1234
+
+== the last sender dies
+task_set_special_port(me, TASK_BOOTSTRAP_PORT, last) -> 0x0
+mach_port_request_notification(me, last, MACH_NOTIFY_NO_SENDERS, 1, note, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) -> 0x0
+recv_small(last, &m, 0, 0) -> 0x0
+task_set_special_port(me, TASK_BOOTSTRAP_PORT, server) -> 0x0
+mach_port_deallocate(me, last) -> 0x0
+mach_msg(&dn.d.not_header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof dn, note, 100, 0) -> 0x10004003
+send_small(m.h.msgh_remote_port, MACH_MSG_TYPE_COPY_SEND, 0, 0, 0, 0, 0, 0) -> 0x0
+mach_msg(&dn.d.not_header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof dn, note, 3000, 0) -> 0x0
+dn.d.not_header.msgh_id = 70
+waitpid(pid, &st, 0) == pid = 1
+child: exited 0 code 0 signal 9

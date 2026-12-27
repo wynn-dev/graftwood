@@ -1,0 +1,97 @@
+
+== all three at once
+snd(&m) -> 0x0
+rcv(&m) -> 0x0
+m.h.msgh_bits = 0x80001100
+m.h.msgh_size == SEND_SIZE = 1
+m.b.msgh_descriptor_count = 3
+m.v = 4711
+m.p.name == carried = 1
+m.p.disposition = 17
+m.p.type = 0
+carried: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+m.o.size = 100000
+m.o.type = 1
+bad = 0
+vm_deallocate(me, (vm_address_t)m.o.address, LEN) -> 0x0
+m.a.count = 4
+m.a.disposition = 17
+got[0] == x && got[1] == y && got[2] == MACH_PORT_NULL && got[3] == MACH_PORT_DEAD = 1
+x: type 0x30000 send 2 receive 1 once 0 set 0 dead 0
+vm_deallocate(me, (vm_address_t)got, sizeof arr) -> 0x0
+
+== moving rights
+snd1(moved, MACH_MSG_TYPE_MOVE_SEND) -> 0x0
+moved while queued: type 0x20000 send 0 receive 1 once 0 set 0 dead 0
+rcv(&m) -> 0x0
+m.p.name == moved = 1
+m.p.disposition = 17
+moved: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+snd1(moved, MACH_MSG_TYPE_MOVE_RECEIVE) -> 0x0
+moved while queued: type 0x10000 send 1 receive 0 once 0 set 0 dead 0
+send_small(moved, MACH_MSG_TYPE_COPY_SEND, 0, 0, 1, 321, 0, 0) -> 0x0
+rcv(&m) -> 0x0
+m.p.name == moved = 1
+m.p.disposition = 16
+moved: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+recv_small(moved, &s, MACH_RCV_TIMEOUT, 0) -> 0x0
+s.v = 321
+snd1(moved, MACH_MSG_TYPE_MAKE_SEND_ONCE) -> 0x0
+rcv(&m) -> 0x0
+m.p.name != moved = 1
+m.p.disposition = 18
+once: type 0x40000 send 0 receive 0 once 1 set 0 dead 0
+snd1(m.p.name, MACH_MSG_TYPE_MOVE_SEND_ONCE) -> 0x0
+once: no such name (0xf)
+rcv(&m) -> 0x0
+once: type 0x40000 send 0 receive 0 once 1 set 0 dead 0
+snd1(MACH_PORT_NULL, MACH_MSG_TYPE_COPY_SEND) -> 0x0
+rcv(&m) -> 0x0
+m.p.name = 0
+snd1(dead, MACH_MSG_TYPE_COPY_SEND) -> 0x0
+rcv(&m) -> 0x0
+m.p.name = 0xffffffff
+
+== giving memory away
+vm_allocate(me, &give, 32768, VM_FLAGS_ANYWHERE) -> 0x0
+give % 16384 = 0
+snd(&m) -> 0x0
+rcv(&m) -> 0x0
+((char *)o->address)[20000] = 9
+(uintptr_t)o->address % 16384 = 0
+vm_deallocate(me, (vm_address_t)o->address, 32768) -> 0x0
+snd(&m) -> 0x0
+rcv(&m) -> 0x0
+o->address == 0 = 1
+o->size = 0
+snd(&m) -> 0x0
+rcv(&m) -> 0x0
+not page aligned
+
+== must fail
+snd1(0x4242403, MACH_MSG_TYPE_COPY_SEND) -> 0x1000000a
+snd1(r, MACH_MSG_TYPE_COPY_SEND) -> 0x1000000a
+snd1(r, MACH_MSG_TYPE_MOVE_SEND_ONCE) -> 0x1000000a
+snd1(x, 77) -> 0x1000000a
+snd(&m) -> 0x1000000c
+snd(&m) -> 0x1000000f
+snd(&m) -> 0x10000008
+snd(&m) -> 0x1000000c
+snd(&m) -> 0x1000000a
+x: type 0x30000 send 2 receive 1 once 0 set 0 dead 0
+rcv(&m) -> 0x10004003
+
+== a message destroyed unread
+snd(&c) -> 0x0
+inside: type 0x10000 send 1 receive 0 once 0 set 0 dead 0
+mach_port_mod_refs(me, box, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+inside: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+
+== a port sent through itself
+snd1(p, MACH_MSG_TYPE_MOVE_RECEIVE) -> 0x0
+p: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+snd(&c) -> 0x0
+q2: type 0x10000 send 1 receive 0 once 0 set 0 dead 0
+snd(&c) -> 0x0
+q1: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+q2: type 0x100000 send 0 receive 0 once 0 set 0 dead 1

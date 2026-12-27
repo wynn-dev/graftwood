@@ -1,0 +1,37 @@
+
+== BSD calls
+r.r == getpid() && !r.err = 1
+written raw
+SYS(SYS_write, 1, "written raw\n", 12) -> 12 carry 0
+SYS(SYS_write, 99, "x", 1) -> 9 carry 1
+SYS(SYS_read, 99, 0, 0) -> 9 carry 1
+SYS(SYS_close, 99) -> 9 carry 1
+!r.err && r.r % 16384 == 0 = 1
+*(int *)r.r = 5
+SYS(SYS_munmap, r.r, 16384) -> 0 carry 0
+SYS(SYS_mprotect, 0x123, 16384, PROT_READ) -> 22 carry 1
+registers_survive() = 1
+
+== Mach traps
+self == mach_task_self() = 1
+mach_reply_port: type 0x20000 send 0 receive 1 once 0 set 0 dead 0
+SYS(-16, self, MACH_PORT_RIGHT_RECEIVE, &p) -> 0x0
+allocated: type 0x20000 send 0 receive 1 once 0 set 0 dead 0
+SYS(-21, self, p, p, MACH_MSG_TYPE_MAKE_SEND) -> 0x0
+msg2(&m, MACH_SEND_MSG | SEND_TO_QUEUE, MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0), sizeof(small_t), p, 5, 0, 0, 0) -> 0x0
+msg2(&m, MACH_RCV_MSG, 0, 0, 0, 0, p, sizeof m, 0) -> 0x0
+m.h.msgh_id = 5
+m.h.msgh_size = 28
+msg2(&m, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, 0, 0, 0, p, sizeof m, 0) -> 0x10004003
+msg2(&m, MACH_SEND_MSG | SEND_TO_QUEUE, MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0), sizeof(small_t), 0x4242403, 5, 0, 0, 0) -> 0x10000003
+msg2((void *)16, MACH_SEND_MSG | SEND_TO_QUEUE, MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0), sizeof(small_t), p, 5, 0, 0, 0) -> 0x10000002
+SYS(-19, self, p, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+p: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+SYS(-18, self, p) -> 0x0
+SYS(-18, self, 0x4242403) -> 0xf
+SYS(-10, self, &addr, 32768, VM_FLAGS_ANYWHERE) -> 0x0
+addr && addr % 16384 == 0 = 1
+SYS(-12, self, addr, 32768) -> 0x0
+
+== a call nobody knows
+SYS(9999) -> 78 carry 1

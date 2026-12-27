@@ -1,0 +1,135 @@
+
+== allocate
+mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, &p) -> 0x0
+(p & 3) == 3 = 1
+receive: type 0x20000 send 0 receive 1 once 0 set 0 dead 0
+mach_port_allocate(me, MACH_PORT_RIGHT_PORT_SET, &set) -> 0x0
+set: type 0x80000 send 0 receive 0 once 0 set 1 dead 0
+mach_port_allocate(me, MACH_PORT_RIGHT_DEAD_NAME, &dead) -> 0x0
+dead: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+mach_port_allocate(me, MACH_PORT_RIGHT_SEND, &x) -> 0x12
+mach_port_allocate(me, 77, &x) -> 0x12
+
+== send rights and counts
+mach_port_insert_right(me, p, p, MACH_MSG_TYPE_MAKE_SEND) -> 0x0
+p: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+mach_port_insert_right(me, p, p, MACH_MSG_TYPE_MAKE_SEND) -> 0x0
+mach_port_insert_right(me, p, p, MACH_MSG_TYPE_COPY_SEND) -> 0x0
+p: type 0x30000 send 3 receive 1 once 0 set 0 dead 0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_SEND, 5) -> 0x0
+p: type 0x30000 send 8 receive 1 once 0 set 0 dead 0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_SEND, -3) -> 0x0
+p: type 0x30000 send 5 receive 1 once 0 set 0 dead 0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_SEND, 0) -> 0x0
+mach_port_deallocate(me, p) -> 0x0
+p: type 0x30000 send 4 receive 1 once 0 set 0 dead 0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_SEND, -4) -> 0x0
+p: type 0x20000 send 0 receive 1 once 0 set 0 dead 0
+mach_port_mod_refs(me, p, MACH_PORT_RIGHT_RECEIVE, 0) -> 0x0
+mach_port_mod_refs(me, p, 9, 1) -> 0x12
+
+== extract
+mach_port_extract_right(me, p, MACH_MSG_TYPE_MAKE_SEND, &q, &acquired) -> 0x0
+q == p = 1
+acquired = 17
+p: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+mach_port_extract_right(me, p, MACH_MSG_TYPE_MAKE_SEND_ONCE, &q, &acquired) -> 0x0
+q != p && q != 0 = 1
+acquired = 18
+once: type 0x40000 send 0 receive 0 once 1 set 0 dead 0
+mach_port_deallocate(me, q) -> 0x0
+once: no such name (0xf)
+
+== status and limits
+mach_port_get_attributes(me, p, MACH_PORT_RECEIVE_STATUS, (mach_port_info_t)&st, &n) -> 0x0
+st.mps_pset = 0
+st.mps_seqno = 0
+st.mps_mscount = 3
+st.mps_qlimit = 5
+st.mps_msgcount = 1
+st.mps_sorights = 1
+st.mps_srights = 1
+st.mps_pdrequest = 0
+st.mps_nsrequest = 0
+mach_port_set_attributes(me, p, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&lim, MACH_PORT_LIMITS_INFO_COUNT) -> 0x0
+mach_port_get_attributes(me, p, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&lim, &n) -> 0x0
+lim.mpl_qlimit = 9
+mach_port_set_attributes(me, p, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&lim, MACH_PORT_LIMITS_INFO_COUNT) -> 0x12
+mach_port_get_attributes(me, 0x4242403, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&lim, &n) -> 0xf
+
+== sets
+mach_port_insert_member(me, a, set) -> 0x0
+mach_port_insert_member(me, a, set) -> 0xb
+mach_port_allocate(me, MACH_PORT_RIGHT_PORT_SET, &set2) -> 0x0
+mach_port_insert_member(me, a, set2) -> 0x0
+mach_port_get_set_status(me, set, &members, &n) -> 0x0
+n = 1
+n == 1 && members[0] == a = 1
+mach_port_extract_member(me, a, set) -> 0x0
+mach_port_extract_member(me, a, set) -> 0xc
+mach_port_move_member(me, a, set) -> 0x0
+mach_port_extract_member(me, a, set2) -> 0xc
+mach_port_move_member(me, a, MACH_PORT_NULL) -> 0x0
+mach_port_extract_member(me, a, set) -> 0xc
+mach_port_insert_member(me, dead, set) -> 0x11
+mach_port_insert_member(me, a, p) -> 0x11
+mach_port_insert_member(me, 0x4242403, set) -> 0xf
+mach_port_mod_refs(me, set2, MACH_PORT_RIGHT_PORT_SET, -1) -> 0x0
+set2: no such name (0xf)
+
+== dead names
+mach_port_mod_refs(me, d, MACH_PORT_RIGHT_SEND, 2) -> 0x0
+mach_port_mod_refs(me, d, MACH_PORT_RIGHT_RECEIVE, -1) -> 0x0
+d: type 0x100000 send 0 receive 0 once 0 set 0 dead 3
+mach_port_mod_refs(me, d, MACH_PORT_RIGHT_DEAD_NAME, 1) -> 0x0
+d: type 0x100000 send 0 receive 0 once 0 set 0 dead 4
+mach_port_mod_refs(me, d, MACH_PORT_RIGHT_SEND, -1) -> 0x11
+mach_port_deallocate(me, d) -> 0x0
+d: type 0x100000 send 0 receive 0 once 0 set 0 dead 3
+mach_port_mod_refs(me, d, MACH_PORT_RIGHT_DEAD_NAME, -3) -> 0x0
+d: no such name (0xf)
+mach_port_deallocate(me, d) -> 0xf
+mach_port_deallocate(me, MACH_PORT_NULL) -> 0x0
+mach_port_deallocate(me, MACH_PORT_DEAD) -> 0x0
+
+== must fail
+mach_port_deallocate(me, r) -> 0x11
+mach_port_mod_refs(me, r, MACH_PORT_RIGHT_SEND, 1) -> 0x11
+mach_port_mod_refs(me, r, MACH_PORT_RIGHT_RECEIVE, 1) -> 0x12
+mach_port_insert_right(me, r, MACH_PORT_NULL, MACH_MSG_TYPE_MAKE_SEND) -> 0xf
+mach_port_insert_right(me, r, a, MACH_MSG_TYPE_MAKE_SEND) -> 0x15
+mach_port_insert_right(me, r, r, 99) -> 0x11
+mach_port_type(me, 0x4242403, &x) -> 0xf
+mach_port_type(me, MACH_PORT_NULL, &x) -> 0xf
+mach_port_get_refs(me, r, MACH_PORT_RIGHT_SEND, &refs) -> 0x0
+refs = 0
+mach_port_get_refs(me, r, 9, &refs) -> 0x12
+mach_port_get_refs(me, 0x4242403, MACH_PORT_RIGHT_SEND, &refs) -> 0xf
+
+== guards
+mach_port_construct(me, &o, 0x1234, &g) -> 0x0
+g: type 0x30000 send 1 receive 1 once 0 set 0 dead 0
+mach_port_get_attributes(me, g, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&lim, &n) -> 0x0
+lim.mpl_qlimit = 7
+mach_port_get_context(me, g, &ctx) -> 0x0
+ctx = 0x1234
+mach_port_destruct(me, g, 0, 0x1234) -> 0x0
+g: type 0x100000 send 0 receive 0 once 0 set 0 dead 1
+mach_port_guard(me, r, 0x77, 0) -> 0x0
+mach_port_guard(me, r, 0x78, 0) -> 0x4
+mach_port_unguard(me, r, 0x77) -> 0x0
+mach_port_set_context(me, r, 0x99) -> 0x0
+mach_port_get_context(me, r, &ctx) -> 0x0
+ctx = 0x99
+
+== names are reused with a new generation
+again != first = 1
+
+== task and thread
+mach_task_self() != 0 = 1
+mach_host_self() != 0 = 1
+th == th2 && th != 0 = 1
+mach_port_deallocate(me, th) -> 0x0
+mach_port_deallocate(me, th2) -> 0x0
+pid_for_task(me, &pid) -> 0x0
+pid == getpid() = 1
