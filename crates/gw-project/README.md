@@ -30,7 +30,7 @@ Run from `crates/gw-project`. The [pinned comparison](tests/pinned.rs) checks ta
 | Target | Configuration | What Xcode changes |
 |---|---|---|
 | Both NetNewsWire test targets | Debug and Release | Adds the testing plug-in path to `OTHER_SWIFT_FLAGS` and platform-specific framework paths to `LD_RUNPATH_SEARCH_PATHS` |
-| NetNewsWireTests | Debug | Changes `DEBUG_INFORMATION_FORMAT` from `dwarf` to `dwarf-with-dsym` |
+| NetNewsWire-iOSTests | Debug | Changes `DEBUG_INFORMATION_FORMAT` from `dwarf` to `dwarf-with-dsym` |
 | IceCubesApp | Release | Turns off `ENABLE_PREVIEWS` |
 
 ```sh
