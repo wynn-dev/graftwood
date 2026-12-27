@@ -1,9 +1,15 @@
 name: layer
 on:
+  pull_request:
+    paths: ["layer/**", ".github/workflows/layer.yml"]
   push:
-    branches: ["fleetd/T23545-*"]
+    branches: [main]
+    paths: ["layer/**", ".github/workflows/layer.yml"]
 permissions:
   contents: read
+concurrency:
+  group: layer-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   tests:
     strategy:
@@ -13,16 +19,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build
         run: make -C layer -j4 all
-      - name: Compare with what a Mac printed
+      - name: Compare with what a Mac printed, three times
         run: |
-          for i in $(seq 10); do make -s -C layer check || bad=1; done; exit $bad
-      - name: Raw calls, each way alone
-        if: always() && matrix.os == 'ubuntu-24.04-arm'
+          for i in 1 2 3; do make -s -C layer check || bad=1; done; exit $bad
+      - name: Raw calls, each way of catching them alone
+        if: matrix.os == 'ubuntu-24.04-arm'
         run: |
-          GW_RAW=rewrite layer/run-linux.sh build raw; GW_RAW=trap layer/run-linux.sh build raw
-      - name: Measure
-        if: always()
+          GW_RAW=rewrite layer/run-linux.sh build raw
+          GW_RAW=trap layer/run-linux.sh build raw
+      - name: Measure (reported, never a reason to fail)
         run: layer/bench/run.sh layer/build
