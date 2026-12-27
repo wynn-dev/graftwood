@@ -1,0 +1,17 @@
+[package]
+name = "gw-package"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Create and verify Apple ZIP, DMG, PKG, IPA packages and universal Mach-O binaries on Linux without Apple software"
+
+[dependencies]
+crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+xattr = "1"
+
+[dev-dependencies]
+tempfile = "3"
