@@ -1709,6 +1709,13 @@ fn ipa_and_dmg_strict_plist_bplist_fat_macho_and_xml_encoding_checks() {
         b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>D</key><data>!!!</data></dict></plist>".as_slice(),
         // Bad date
         b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>T</key><date>not-a-date</date></dict></plist>".as_slice(),
+        // M35: impossible calendar dates (non-leap Feb 29, Apr 31, year 0000)
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>T</key><date>2025-02-29T00:00:00Z</date></dict></plist>".as_slice(),
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>T</key><date>2100-02-29T00:00:00Z</date></dict></plist>".as_slice(),
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>T</key><date>2025-04-31T00:00:00Z</date></dict></plist>".as_slice(),
+        // M36: sign after 0x prefix in hex integer
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>N</key><integer>0x+1</integer></dict></plist>".as_slice(),
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>N</key><integer>0x-1</integer></dict></plist>".as_slice(),
     ] {
         assert!(
             create_ipa_bytes(&make_app(bad_plist.to_vec()), &IpaOptions::default()).is_err(),
@@ -1728,7 +1735,8 @@ fn ipa_and_dmg_strict_plist_bplist_fat_macho_and_xml_encoding_checks() {
         "<key>Enabled</key><true/>",
         "<key>Disabled</key><false/>",
         "<key>Blob</key><data>SGVsbG8=</data>",
-        "<key>Built</key><date>2026-12-27T12:00:00Z</date>",
+        "<key>Built</key><date>2024-02-29T12:00:00Z</date>",
+        "<key>HexNum</key><integer>0x1F</integer>",
         "<key>URLTypes</key><array><dict><key>Schemes</key><array><string>demo</string></array></dict></array>",
         "</dict ></plist >"
     );
@@ -1819,4 +1827,25 @@ fn ipa_and_dmg_strict_plist_bplist_fat_macho_and_xml_encoding_checks() {
     let utf16_plist =
         b"<?xml version=\"1.0\" encoding=\"UTF-16\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string></dict></plist>";
     assert!(create_ipa_bytes(&make_app(utf16_plist.to_vec()), &IpaOptions::default()).is_err());
+
+    // M34: Java class version 52.1 (minor=1, major=52; valid per JVMS §4.1) must be skipped as a resource.
+    let java_52_1: Vec<u8> = vec![
+        0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x01, 0x00, 0x34, 0x00, 0x05, 0x07, 0x00, 0x02, 0x01, 0x00, 0x01, 0x45,
+        0x07, 0x00, 0x04, 0x01, 0x00, 0x10, 0x6A, 0x61, 0x76, 0x61, 0x2F, 0x6C, 0x61, 0x6E, 0x67, 0x2F, 0x4F,
+        0x62, 0x6A, 0x65, 0x63, 0x74, 0x00, 0x21, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    let mut java_tree = make_app(
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string></dict></plist>"
+            .to_vec(),
+    );
+    java_tree.entries.push(TreeEntry {
+        path: "T.app/E.class".to_string(),
+        mode: 0o644,
+        kind: EntryKind::File(java_52_1),
+        xattrs: BTreeMap::new(),
+    });
+    java_tree.entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let java_ipa = create_ipa_bytes(&java_tree, &IpaOptions::default()).unwrap();
+    assert!(verify_ipa(&java_ipa).is_ok());
 }

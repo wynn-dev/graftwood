@@ -335,14 +335,15 @@ fn looks_like_macho(data: &[u8]) -> bool {
         if data.len() < 8 {
             return true;
         }
-        // Disambiguate Java .class (0xCAFEBABE + u16 minor + u16 major >= 45)
-        // from Fat Mach-O (0xCAFEBABE + u32 nfat_arch). Any nfat_arch in 0..45
-        // (including damaged counts 0 or 33..44) has major < 45 and cannot be
-        // a Java class file, so it is forwarded to inspect_macho.
+        // Disambiguate Java .class (0xCAFEBABE + u16 minor + u16 major) from Fat Mach-O
+        // (0xCAFEBABE + u32 nfat_arch). Per JVMS §4.1, major versions 45..=55 allow any
+        // minor version, while major >= 56 allows minor 0 or 0xFFFF. Any nfat_arch in
+        // 0..45 (including damaged counts 0 or 33..44) has major < 45 and cannot be a
+        // Java class file, so it is forwarded to inspect_macho.
         let minor = u16::from_be_bytes([data[4], data[5]]);
         let major = u16::from_be_bytes([data[6], data[7]]);
-        let is_java_class =
-            data.len() >= 10 && major >= 45 && (minor == 0 || minor == 0xFFFF || (major == 45 && minor <= 3));
+        let is_java_class = data.len() >= 10
+            && ((45..=55).contains(&major) || (major >= 56 && (minor == 0 || minor == 0xFFFF)));
         return !is_java_class;
     }
     false
@@ -528,7 +529,10 @@ fn validate_plist_integer(s: &str, app_name: &str) -> Result<()> {
     }
     let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
     if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
-        if hex.is_empty() || u128::from_str_radix(hex, 16).is_err() {
+        if hex.is_empty()
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || u128::from_str_radix(hex, 16).is_err()
+        {
             return Err(PackageError::invalid_bundle(
                 app_name,
                 format!("invalid hex <integer> '{s}' in Info.plist"),
@@ -595,12 +599,25 @@ fn validate_plist_date(s: &str, app_name: &str) -> Result<()> {
     if !valid_shape {
         return Err(PackageError::invalid_bundle(app_name, format!("invalid <date> '{s}' in Info.plist")));
     }
+    let year: u32 = main[0..4].parse().unwrap_or(0);
     let month: u32 = main[5..7].parse().unwrap_or(0);
     let day: u32 = main[8..10].parse().unwrap_or(0);
     let hour: u32 = main[11..13].parse().unwrap_or(99);
     let minute: u32 = main[14..16].parse().unwrap_or(99);
     let second: u32 = main[17..19].parse().unwrap_or(99);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    };
+    if year == 0 || day == 0 || day > max_day || hour > 23 || minute > 59 || second > 59 {
         return Err(PackageError::invalid_bundle(app_name, format!("invalid <date> '{s}' in Info.plist")));
     }
     Ok(())
