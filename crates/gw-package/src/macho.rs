@@ -520,8 +520,13 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                     let nreloc = u64::from(read32(soff + 52));
                     let flags = read32(soff + 56) & SECTION_TYPE_MASK;
                     if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL)
-                        && sec_off > 0
+                        && sec_size > 0
                     {
+                        if sec_off < cmds_end as u64 {
+                            return Err(PackageError::invalid_macho(format!(
+                                "LC_SEGMENT section offset ({sec_off}) overlaps Mach-O headers ({cmds_end})"
+                            )));
+                        }
                         check_range(sec_off, sec_size, "LC_SEGMENT section")?;
                     }
                     if nreloc > 0 {
@@ -553,8 +558,13 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                     let nreloc = u64::from(read32(soff + 60));
                     let flags = read32(soff + 64) & SECTION_TYPE_MASK;
                     if !matches!(flags, S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL)
-                        && sec_off > 0
+                        && sec_size > 0
                     {
+                        if sec_off < cmds_end as u64 {
+                            return Err(PackageError::invalid_macho(format!(
+                                "LC_SEGMENT_64 section offset ({sec_off}) overlaps Mach-O headers ({cmds_end})"
+                            )));
+                        }
                         check_range(sec_off, sec_size, "LC_SEGMENT_64 section")?;
                     }
                     if nreloc > 0 {
@@ -691,13 +701,28 @@ fn parse_thin_macho(bytes: &[u8]) -> Result<MachOSliceInfo> {
                 platform.get_or_insert(PLATFORM_MACOS);
             }
             LC_VERSION_MIN_IPHONEOS => {
-                platform.get_or_insert(PLATFORM_IOS);
+                let inferred = if matches!(cputype, CPU_TYPE_X86_64 | CPU_TYPE_X86) {
+                    PLATFORM_IOSSIMULATOR
+                } else {
+                    PLATFORM_IOS
+                };
+                platform.get_or_insert(inferred);
             }
             LC_VERSION_MIN_TVOS => {
-                platform.get_or_insert(PLATFORM_TVOS);
+                let inferred = if matches!(cputype, CPU_TYPE_X86_64 | CPU_TYPE_X86) {
+                    PLATFORM_TVOSSIMULATOR
+                } else {
+                    PLATFORM_TVOS
+                };
+                platform.get_or_insert(inferred);
             }
             LC_VERSION_MIN_WATCHOS => {
-                platform.get_or_insert(PLATFORM_WATCHOS);
+                let inferred = if matches!(cputype, CPU_TYPE_X86_64 | CPU_TYPE_X86) {
+                    PLATFORM_WATCHOSSIMULATOR
+                } else {
+                    PLATFORM_WATCHOS
+                };
+                platform.get_or_insert(inferred);
             }
             _ => {}
         }

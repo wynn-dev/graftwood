@@ -1510,31 +1510,42 @@ fn is_hfs_non_decomposed(ch: char) -> bool {
 /// Encode a UTF-8 filename into HFS+ NFD UTF-16 code units (respecting TN1150's
 /// non-decomposed ranges U+2000..=U+2FFF, U+F900..=U+FAFF, U+2F800..=U+2FAFF).
 ///
-/// Full string-level NFD (including canonical combining-class reordering) is applied
-/// across each maximal run of decomposable characters so canonically equivalent
-/// combining sequences normalize identically.
+/// Decomposes all characters outside the TN1150 excluded ranges, then applies the
+/// Unicode Canonical Ordering Algorithm across the entire string so combining marks
+/// (including non-decomposed combining marks like U+20D0) are ordered identically.
 fn encode_hfs_name(name: &str) -> Result<Vec<u16>> {
-    let mut u16s = Vec::with_capacity(name.len());
-    let mut run_start: Option<usize> = None;
-    for (idx, ch) in name.char_indices() {
+    let mut chars: Vec<char> = Vec::with_capacity(name.len());
+    for ch in name.chars() {
         if is_hfs_non_decomposed(ch) {
-            if let Some(start) = run_start.take() {
-                for dch in name[start..idx].nfd() {
-                    let mut tmp = [0u16; 2];
-                    u16s.extend_from_slice(dch.encode_utf16(&mut tmp));
-                }
-            }
-            let mut tmp = [0u16; 2];
-            u16s.extend_from_slice(ch.encode_utf16(&mut tmp));
-        } else if run_start.is_none() {
-            run_start = Some(idx);
+            chars.push(ch);
+        } else {
+            chars.extend(ch.nfd());
         }
     }
-    if let Some(start) = run_start {
-        for dch in name[start..].nfd() {
-            let mut tmp = [0u16; 2];
-            u16s.extend_from_slice(dch.encode_utf16(&mut tmp));
+
+    // Unicode Canonical Ordering Algorithm (Standard D108/D109):
+    // sort adjacent combining marks (ccc != 0) into ascending canonical combining class order.
+    let mut i = 1usize;
+    while i < chars.len() {
+        let ccc_cur = unicode_normalization::char::canonical_combining_class(chars[i]);
+        if ccc_cur != 0 {
+            let mut j = i;
+            while j > 0 {
+                let ccc_prev = unicode_normalization::char::canonical_combining_class(chars[j - 1]);
+                if ccc_prev == 0 || ccc_prev <= ccc_cur {
+                    break;
+                }
+                chars.swap(j - 1, j);
+                j -= 1;
+            }
         }
+        i += 1;
+    }
+
+    let mut u16s = Vec::with_capacity(chars.len());
+    for ch in chars {
+        let mut tmp = [0u16; 2];
+        u16s.extend_from_slice(ch.encode_utf16(&mut tmp));
     }
     if u16s.len() > 255 {
         return Err(PackageError::unsupported(format!(

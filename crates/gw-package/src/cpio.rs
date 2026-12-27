@@ -29,34 +29,32 @@ const MAX_ODC_NAMESIZE: usize = 0o77_7777;
 pub fn encode_odc_cpio(tree: &FileTree, timestamp: u64, preserve_xattrs: bool) -> Result<Vec<u8>> {
     tree.validate()?;
     let input_paths: BTreeSet<&str> = tree.entries.iter().map(|e| e.path.as_str()).collect();
-    if preserve_xattrs {
-        for entry in &tree.entries {
-            if !entry.xattrs.is_empty() {
-                let (parent, name) = split_parent_name(&entry.path);
-                let ad_rel = if parent.is_empty() {
-                    format!("._{name}")
-                } else {
-                    format!("{parent}/._{name}")
-                };
-                if input_paths.contains(ad_rel.as_str()) {
-                    return Err(PackageError::unsupported(format!(
-                        "input entry '{ad_rel}' collides with AppleDouble metadata sidecar for '{}'",
-                        entry.path
-                    )));
-                }
+    for entry in &tree.entries {
+        if preserve_xattrs && !entry.xattrs.is_empty() {
+            let (parent, name) = split_parent_name(&entry.path);
+            let ad_rel = if parent.is_empty() {
+                format!("._{name}")
+            } else {
+                format!("{parent}/._{name}")
+            };
+            if input_paths.contains(ad_rel.as_str()) {
+                return Err(PackageError::unsupported(format!(
+                    "input entry '{ad_rel}' collides with AppleDouble metadata sidecar for '{}'",
+                    entry.path
+                )));
             }
-            if let EntryKind::File(data) = &entry.kind {
-                let (_, base) = split_parent_name(&entry.path);
-                if base.starts_with("._")
-                    && base.len() > 2
-                    && data.len() >= 4
-                    && u32::from_be_bytes([data[0], data[1], data[2], data[3]]) == APPLEDOUBLE_MAGIC
-                {
-                    return Err(PackageError::unsupported(format!(
-                        "raw AppleDouble sidecar file '{}' is not supported as PKG payload input; attach extended attributes to the target entry instead",
-                        entry.path
-                    )));
-                }
+        }
+        if let EntryKind::File(data) = &entry.kind {
+            let (_, base) = split_parent_name(&entry.path);
+            if base.starts_with("._")
+                && base.len() > 2
+                && data.len() >= 4
+                && u32::from_be_bytes([data[0], data[1], data[2], data[3]]) == APPLEDOUBLE_MAGIC
+            {
+                return Err(PackageError::unsupported(format!(
+                    "raw AppleDouble sidecar file '{}' is not supported as PKG payload input; attach extended attributes to the target entry instead",
+                    entry.path
+                )));
             }
         }
     }

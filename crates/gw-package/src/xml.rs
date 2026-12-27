@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::error::{PackageError, Result};
 
 /// Returns `true` if `ch` is a legal XML 1.0 character (Fifth Edition, section 2.2).
@@ -45,6 +47,7 @@ pub fn validate_well_formed_xml(
     if xml.starts_with('\u{FEFF}') {
         i = 3;
     }
+    let start_after_bom = i;
 
     let mut stack: Vec<String> = Vec::new();
     let mut saw_root = false;
@@ -78,10 +81,36 @@ pub fn validate_well_formed_xml(
                 continue;
             }
             if xml[i..].starts_with("<?") {
-                let end = xml[i + 2..].find("?>").ok_or_else(|| {
-                    PackageError::invalid_format(format, "unterminated XML processing instruction")
-                })?;
-                i += 2 + end + 2;
+                let pi_start = i;
+                i += 2;
+                let target = parse_xml_name(xml, &mut i, format)?;
+                if target.eq_ignore_ascii_case("xml") {
+                    if target != "xml" || pi_start != start_after_bom {
+                        return Err(PackageError::invalid_format(
+                            format,
+                            "misplaced or invalid XML declaration",
+                        ));
+                    }
+                    parse_xml_decl(xml, &mut i, format)?;
+                } else {
+                    if !xml[i..].starts_with("?>") {
+                        let before_ws = i;
+                        skip_ws(bytes, &mut i);
+                        if i == before_ws {
+                            return Err(PackageError::invalid_format(
+                                format,
+                                format!("malformed XML processing instruction <?{target}>"),
+                            ));
+                        }
+                    }
+                    let end = xml[i..].find("?>").ok_or_else(|| {
+                        PackageError::invalid_format(
+                            format,
+                            "unterminated XML processing instruction",
+                        )
+                    })?;
+                    i += end + 2;
+                }
                 continue;
             }
             if xml[i..].starts_with("<!DOCTYPE") {
@@ -144,6 +173,7 @@ pub fn validate_well_formed_xml(
 
             // Parse attributes until '>' or '/>'
             let mut self_closing = false;
+            let mut seen_attrs: BTreeSet<String> = BTreeSet::new();
             loop {
                 let before_ws = i;
                 skip_ws(bytes, &mut i);
@@ -168,7 +198,13 @@ pub fn validate_well_formed_xml(
                         format!("missing whitespace before attribute in <{name}>"),
                     ));
                 }
-                let _attr_name = parse_xml_name(xml, &mut i, format)?;
+                let attr_name = parse_xml_name(xml, &mut i, format)?;
+                if !seen_attrs.insert(attr_name.clone()) {
+                    return Err(PackageError::invalid_format(
+                        format,
+                        format!("duplicate XML attribute '{attr_name}' in <{name}>"),
+                    ));
+                }
                 skip_ws(bytes, &mut i);
                 if i >= len || bytes[i] != b'=' {
                     return Err(PackageError::invalid_format(
@@ -339,6 +375,120 @@ fn parse_xml_name(xml: &str, i: &mut usize, format: &'static str) -> Result<Stri
         }
     }
     Ok(xml[start..*i].to_string())
+}
+
+fn parse_xml_decl(xml: &str, i: &mut usize, format: &'static str) -> Result<()> {
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+
+    let parse_decl_attr = |i: &mut usize, expected: &str| -> Result<String> {
+        let before_ws = *i;
+        skip_ws(bytes, i);
+        if *i == before_ws {
+            return Err(PackageError::invalid_format(
+                format,
+                format!("missing whitespace before '{expected}' in XML declaration"),
+            ));
+        }
+        let name = parse_xml_name(xml, i, format)?;
+        if name != expected {
+            return Err(PackageError::invalid_format(
+                format,
+                format!("expected '{expected}' in XML declaration, got '{name}'"),
+            ));
+        }
+        skip_ws(bytes, i);
+        if *i >= len || bytes[*i] != b'=' {
+            return Err(PackageError::invalid_format(
+                format,
+                format!("expected '=' after '{expected}' in XML declaration"),
+            ));
+        }
+        *i += 1;
+        skip_ws(bytes, i);
+        if *i >= len || (bytes[*i] != b'"' && bytes[*i] != b'\'') {
+            return Err(PackageError::invalid_format(
+                format,
+                format!("expected quoted value for '{expected}' in XML declaration"),
+            ));
+        }
+        let quote = bytes[*i];
+        *i += 1;
+        let val_start = *i;
+        while *i < len && bytes[*i] != quote {
+            *i += 1;
+        }
+        if *i >= len {
+            return Err(PackageError::invalid_format(
+                format,
+                "unterminated value in XML declaration",
+            ));
+        }
+        let val = xml[val_start..*i].to_string();
+        *i += 1;
+        Ok(val)
+    };
+
+    // XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>'
+    let version = parse_decl_attr(i, "version")?;
+    if !version.starts_with("1.")
+        || version.len() < 3
+        || !version[2..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(PackageError::invalid_format(
+            format,
+            format!("invalid XML declaration version '{version}'"),
+        ));
+    }
+
+    let mut saw_encoding = false;
+    let mut saw_standalone = false;
+    loop {
+        let saved = *i;
+        skip_ws(bytes, i);
+        if xml[*i..].starts_with("?>") {
+            *i += 2;
+            return Ok(());
+        }
+        if *i == saved {
+            return Err(PackageError::invalid_format(
+                format,
+                "malformed XML declaration",
+            ));
+        }
+        // Peek next attribute name
+        let mut peek = *i;
+        let next_name = parse_xml_name(xml, &mut peek, format)?;
+        *i = saved;
+        if next_name == "encoding" && !saw_encoding && !saw_standalone {
+            let enc = parse_decl_attr(i, "encoding")?;
+            let valid_enc = enc.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && enc
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            if !valid_enc {
+                return Err(PackageError::invalid_format(
+                    format,
+                    format!("invalid XML declaration encoding '{enc}'"),
+                ));
+            }
+            saw_encoding = true;
+        } else if next_name == "standalone" && !saw_standalone {
+            let sd = parse_decl_attr(i, "standalone")?;
+            if sd != "yes" && sd != "no" {
+                return Err(PackageError::invalid_format(
+                    format,
+                    format!("invalid XML declaration standalone '{sd}'"),
+                ));
+            }
+            saw_standalone = true;
+        } else {
+            return Err(PackageError::invalid_format(
+                format,
+                format!("unexpected or out-of-order attribute '{next_name}' in XML declaration"),
+            ));
+        }
+    }
 }
 
 fn skip_doctype(xml: &str, mut i: usize, format: &'static str) -> Result<usize> {

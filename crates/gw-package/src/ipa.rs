@@ -368,17 +368,27 @@ fn validate_ios_device_slice(
 }
 
 fn looks_like_macho(data: &[u8]) -> bool {
-    if data.len() < 8 {
+    if data.len() < 4 {
         return false;
     }
     let m_be = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
     let m_le = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-    if matches!(m_be, FAT_MAGIC | FAT_MAGIC_64) {
-        // Disambiguate Java .class (0xCAFEBABE with major_version >= 45 in bytes 6..8) from Fat Mach-O.
-        let nfat = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-        return (1..=64).contains(&nfat);
+    if matches!(m_le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64) {
+        return true;
     }
-    matches!(m_le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64)
+    if m_be == FAT_MAGIC_64 {
+        return true;
+    }
+    if m_be == FAT_MAGIC {
+        if data.len() < 8 {
+            return true;
+        }
+        // Disambiguate Java .class (0xCAFEBABE + minor/major version >= 45) from Fat Mach-O.
+        // Matches inspect_macho's 1..=32 architecture slice bound.
+        let nfat = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        return (1..=32).contains(&nfat);
+    }
+    false
 }
 
 fn parse_plist_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Option<String>)> {
@@ -396,112 +406,278 @@ fn parse_plist_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Opt
         PackageError::invalid_bundle(app_name, format!("malformed XML Info.plist: {e}"))
     })?;
 
-    let dict_body = extract_top_level_dict(text).ok_or_else(|| {
-        PackageError::invalid_bundle(app_name, "XML Info.plist missing top-level <dict>")
-    })?;
-    let pairs = parse_xml_dict_strings(dict_body, app_name)?;
+    let pairs = parse_xml_plist_root_dict(text, app_name)?;
     let bundle_id = pairs.get("CFBundleIdentifier").cloned();
     let executable = pairs.get("CFBundleExecutable").cloned();
     Ok((bundle_id, executable))
 }
 
-fn extract_top_level_dict(xml: &str) -> Option<&str> {
-    let start_tag = xml.find("<dict>")?;
-    let body_start = start_tag + "<dict>".len();
-    let mut depth = 1usize;
-    let mut cur = body_start;
-    while cur < xml.len() {
-        let next_open = xml[cur..].find("<dict>");
-        let next_close = xml[cur..].find("</dict>");
-        match (next_open, next_close) {
-            (Some(o), Some(c)) if o < c => {
-                depth += 1;
-                cur += o + "<dict>".len();
-            }
-            (_, Some(c)) => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&xml[body_start..cur + c]);
-                }
-                cur += c + "</dict>".len();
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn parse_xml_dict_strings(
-    body: &str,
-    app_name: &str,
-) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut out = std::collections::BTreeMap::new();
-    let bytes = body.as_bytes();
+fn skip_xml_trivia(xml: &str, i: &mut usize) {
+    let bytes = xml.as_bytes();
     let len = bytes.len();
-    let mut i = 0usize;
-    let mut nested_depth = 0usize;
-
-    while i < len {
-        if bytes[i] != b'<' {
-            i += 1;
-            continue;
+    loop {
+        while *i < len && bytes[*i].is_ascii_whitespace() {
+            *i += 1;
         }
-        if body[i..].starts_with("<!--") {
-            if let Some(end) = body[i + 4..].find("-->") {
-                i += 4 + end + 3;
+        if xml[*i..].starts_with("<!--") {
+            if let Some(end) = xml[*i + 4..].find("-->") {
+                *i += 4 + end + 3;
                 continue;
             }
-            break;
-        }
-        if body[i..].starts_with("<dict>") || body[i..].starts_with("<array>") {
-            nested_depth += 1;
-            i += if body[i..].starts_with("<dict>") {
-                6
-            } else {
-                7
-            };
-            continue;
-        }
-        if body[i..].starts_with("</dict>") || body[i..].starts_with("</array>") {
-            nested_depth = nested_depth.saturating_sub(1);
-            i += if body[i..].starts_with("</dict>") {
-                7
-            } else {
-                8
-            };
-            continue;
-        }
-        if nested_depth == 0 && body[i..].starts_with("<key>") {
-            let k_start = i + "<key>".len();
-            let k_end = body[k_start..].find("</key>").ok_or_else(|| {
-                PackageError::invalid_bundle(app_name, "unclosed <key> in Info.plist")
-            })?;
-            let raw_key = &body[k_start..k_start + k_end];
-            let key = unescape_xml(raw_key, "IPA Info.plist")
-                .map_err(|e| PackageError::invalid_bundle(app_name, e.to_string()))?;
-            i = k_start + k_end + "</key>".len();
-            while i < len && bytes[i].is_ascii_whitespace() {
-                i += 1;
+        } else if xml[*i..].starts_with("<?") {
+            if let Some(end) = xml[*i + 2..].find("?>") {
+                *i += 2 + end + 2;
+                continue;
             }
-            if body[i..].starts_with("<string>") {
-                let v_start = i + "<string>".len();
-                let v_end = body[v_start..].find("</string>").ok_or_else(|| {
-                    PackageError::invalid_bundle(app_name, "unclosed <string> in Info.plist")
+        } else if xml[*i..].starts_with("<!DOCTYPE") {
+            let mut depth = 0usize;
+            let mut quote: Option<u8> = None;
+            while *i < len {
+                let b = bytes[*i];
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'<' {
+                    depth += 1;
+                } else if b == b'>' {
+                    depth -= 1;
+                    *i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                *i += 1;
+            }
+            continue;
+        }
+        break;
+    }
+}
+
+/// Read an XML opening tag at `*i` (which must point to `<` of a start/empty element),
+/// advancing `*i` past `>` and returning `(tag_name, is_self_closing)`.
+fn read_open_tag<'a>(xml: &'a str, i: &mut usize, app_name: &str) -> Result<(&'a str, bool)> {
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    if *i >= len || bytes[*i] != b'<' || xml[*i..].starts_with("</") {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "expected XML start tag in Info.plist",
+        ));
+    }
+    *i += 1;
+    let name_start = *i;
+    while *i < len && !bytes[*i].is_ascii_whitespace() && bytes[*i] != b'>' && bytes[*i] != b'/' {
+        *i += 1;
+    }
+    let name = &xml[name_start..*i];
+    let mut quote: Option<u8> = None;
+    while *i < len {
+        let b = bytes[*i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            *i += 1;
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            *i += 1;
+        } else if xml[*i..].starts_with("/>") {
+            *i += 2;
+            return Ok((name, true));
+        } else if b == b'>' {
+            *i += 1;
+            return Ok((name, false));
+        } else {
+            *i += 1;
+        }
+    }
+    Err(PackageError::invalid_bundle(
+        app_name,
+        format!("unterminated XML tag <{name}> in Info.plist"),
+    ))
+}
+
+/// Read text/CDATA content of a leaf XML element (ignoring nested comments) up to `</tag>`.
+fn read_leaf_element_text(xml: &str, i: &mut usize, tag: &str, app_name: &str) -> Result<String> {
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    let mut out = String::new();
+    while *i < len {
+        if bytes[*i] == b'<' {
+            if xml[*i..].starts_with("<!--") {
+                let end = xml[*i + 4..].find("-->").ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "unterminated comment in Info.plist")
                 })?;
-                let raw_val = &body[v_start..v_start + v_end];
-                let val = unescape_xml(raw_val, "IPA Info.plist")
-                    .map_err(|e| PackageError::invalid_bundle(app_name, e.to_string()))?;
-                out.insert(key, val);
-                i = v_start + v_end + "</string>".len();
-            } else if body[i..].starts_with("<string/>") {
-                out.insert(key, String::new());
-                i += "<string/>".len();
+                *i += 4 + end + 3;
+            } else if xml[*i..].starts_with("<![CDATA[") {
+                let end = xml[*i + 9..].find("]]>").ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "unterminated CDATA in Info.plist")
+                })?;
+                out.push_str(&xml[*i + 9..*i + 9 + end]);
+                *i += 9 + end + 3;
+            } else if xml[*i..].starts_with("</") {
+                let close_end = xml[*i..].find('>').ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "unterminated closing tag in Info.plist")
+                })?;
+                let close_name = xml[*i + 2..*i + close_end].trim();
+                if close_name != tag {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        format!("expected </{tag}>, found </{close_name}> in Info.plist"),
+                    ));
+                }
+                *i += close_end + 1;
+                return Ok(out);
+            } else {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    format!("unexpected nested element inside <{tag}> in Info.plist"),
+                ));
             }
+        } else {
+            let start = *i;
+            while *i < len && bytes[*i] != b'<' {
+                *i += 1;
+            }
+            let unescaped = unescape_xml(&xml[start..*i], "IPA Info.plist")
+                .map_err(|e| PackageError::invalid_bundle(app_name, e.to_string()))?;
+            out.push_str(&unescaped);
+        }
+    }
+    Err(PackageError::invalid_bundle(
+        app_name,
+        format!("unclosed <{tag}> in Info.plist"),
+    ))
+}
+
+/// Skip the remainder of an already-opened XML element (depth starts at 1), honoring
+/// comments, CDATA, and self-closing tags.
+fn skip_open_element_body(xml: &str, i: &mut usize, app_name: &str) -> Result<()> {
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    let mut depth = 1usize;
+    while *i < len && depth > 0 {
+        if bytes[*i] != b'<' {
+            *i += 1;
             continue;
         }
-        i += 1;
+        if xml[*i..].starts_with("<!--") {
+            let end = xml[*i + 4..].find("-->").ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "unterminated comment in Info.plist")
+            })?;
+            *i += 4 + end + 3;
+        } else if xml[*i..].starts_with("<![CDATA[") {
+            let end = xml[*i + 9..].find("]]>").ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "unterminated CDATA in Info.plist")
+            })?;
+            *i += 9 + end + 3;
+        } else if xml[*i..].starts_with("<?") {
+            let end = xml[*i + 2..].find("?>").ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "unterminated PI in Info.plist")
+            })?;
+            *i += 2 + end + 2;
+        } else if xml[*i..].starts_with("</") {
+            let end = xml[*i..].find('>').ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "unterminated closing tag in Info.plist")
+            })?;
+            *i += end + 1;
+            depth -= 1;
+        } else {
+            let (_, self_closing) = read_open_tag(xml, i, app_name)?;
+            if !self_closing {
+                depth += 1;
+            }
+        }
+    }
+    if depth != 0 {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "unclosed XML element in Info.plist",
+        ));
+    }
+    Ok(())
+}
+
+/// Strictly parse top-level `<key>` -> `<string>` pairs from the direct root `<dict>`
+/// child of `<plist>`, ignoring XML comments and skipping non-string value elements.
+fn parse_xml_plist_root_dict(
+    xml: &str,
+    app_name: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut i = if xml.starts_with('\u{FEFF}') { 3 } else { 0 };
+    skip_xml_trivia(xml, &mut i);
+    let (root_name, root_empty) = read_open_tag(xml, &mut i, app_name)?;
+    if root_name != "plist" || root_empty {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "XML Info.plist missing non-empty <plist> root",
+        ));
     }
 
+    skip_xml_trivia(xml, &mut i);
+    let (child_name, dict_empty) = read_open_tag(xml, &mut i, app_name)?;
+    if child_name != "dict" {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            format!("XML Info.plist root object must be <dict>, got <{child_name}>"),
+        ));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    if dict_empty {
+        return Ok(out);
+    }
+
+    loop {
+        skip_xml_trivia(xml, &mut i);
+        if xml[i..].starts_with("</dict>") {
+            i += "</dict>".len();
+            break;
+        }
+        let (ktag, kempty) = read_open_tag(xml, &mut i, app_name)?;
+        if ktag != "key" {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                format!("expected <key> in Info.plist root <dict>, got <{ktag}>"),
+            ));
+        }
+        let key = if kempty {
+            String::new()
+        } else {
+            read_leaf_element_text(xml, &mut i, "key", app_name)?
+        };
+
+        skip_xml_trivia(xml, &mut i);
+        if xml[i..].starts_with("</dict>") {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                format!("Info.plist <key>{key}</key> is missing a value element"),
+            ));
+        }
+        let (vtag, vempty) = read_open_tag(xml, &mut i, app_name)?;
+        if vtag == "string" {
+            let val = if vempty {
+                String::new()
+            } else {
+                read_leaf_element_text(xml, &mut i, "string", app_name)?
+            };
+            out.insert(key, val);
+        } else if !vempty {
+            skip_open_element_body(xml, &mut i, app_name)?;
+        }
+    }
+
+    skip_xml_trivia(xml, &mut i);
+    if !xml[i..].starts_with("</plist>") {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "XML Info.plist has extra elements after root <dict>",
+        ));
+    }
     Ok(out)
 }
 
@@ -599,7 +775,7 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
         let kind = marker & 0xF0;
         let low = marker & 0x0F;
         match kind {
-            0x50 => {
+            0x50 | 0x70 => {
                 let (char_len, start) = read_count(obj_off + 1, low)?;
                 let end = start.checked_add(char_len).ok_or_else(|| {
                     PackageError::invalid_bundle(app_name, "bplist00 ASCII string overflow")
@@ -644,6 +820,21 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
         }
     };
 
+    // Validate the entire reachable bplist00 object graph from top_object so broken
+    // references or truncated objects anywhere in Info.plist are refused.
+    let mut visiting = std::collections::BTreeSet::new();
+    let mut validated = std::collections::BTreeSet::new();
+    validate_bplist_object(
+        bytes,
+        offset_table_offset,
+        &offsets,
+        object_ref_size,
+        top_object,
+        &mut visiting,
+        &mut validated,
+        app_name,
+    )?;
+
     let root_off = offsets[top_object];
     let root_marker = bytes[root_off];
     if (root_marker & 0xF0) != 0xD0 {
@@ -653,19 +844,6 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
         ));
     }
     let (pair_count, refs_start) = read_count(root_off + 1, root_marker & 0x0F)?;
-    let refs_bytes = pair_count
-        .checked_mul(2)
-        .and_then(|n| n.checked_mul(object_ref_size))
-        .ok_or_else(|| PackageError::invalid_bundle(app_name, "bplist00 dict size overflow"))?;
-    if refs_start
-        .checked_add(refs_bytes)
-        .is_none_or(|e| e > offset_table_offset)
-    {
-        return Err(PackageError::invalid_bundle(
-            app_name,
-            "bplist00 root dictionary extends past object table",
-        ));
-    }
 
     let mut bundle_id = None;
     let mut executable = None;
@@ -675,14 +853,274 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
             refs_start + (pair_count + idx) * object_ref_size,
             object_ref_size,
         )?;
-        if let Some(key) = decode_string(key_ref)? {
-            if key == "CFBundleIdentifier" {
-                bundle_id = decode_string(val_ref)?;
-            } else if key == "CFBundleExecutable" {
-                executable = decode_string(val_ref)?;
-            }
+        let key = decode_string(key_ref)?.ok_or_else(|| {
+            PackageError::invalid_bundle(app_name, "bplist00 root dictionary key is not a string")
+        })?;
+        if key == "CFBundleIdentifier" {
+            bundle_id = decode_string(val_ref)?;
+        } else if key == "CFBundleExecutable" {
+            executable = decode_string(val_ref)?;
         }
     }
 
     Ok((bundle_id, executable))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_bplist_object(
+    bytes: &[u8],
+    offset_table_offset: usize,
+    offsets: &[usize],
+    object_ref_size: usize,
+    obj_idx: usize,
+    visiting: &mut std::collections::BTreeSet<usize>,
+    validated: &mut std::collections::BTreeSet<usize>,
+    app_name: &str,
+) -> Result<()> {
+    if validated.contains(&obj_idx) {
+        return Ok(());
+    }
+    if !visiting.insert(obj_idx) {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "cycle in bplist00 object graph",
+        ));
+    }
+    let obj_off = *offsets.get(obj_idx).ok_or_else(|| {
+        PackageError::invalid_bundle(app_name, "bplist00 object reference out of range")
+    })?;
+    let marker = *bytes
+        .get(obj_off)
+        .ok_or_else(|| PackageError::invalid_bundle(app_name, "truncated bplist00 object"))?;
+    let kind = marker & 0xF0;
+    let low = marker & 0x0F;
+
+    let read_be_uint = |off: usize, width: usize| -> Result<usize> {
+        let slice = bytes
+            .get(off..off + width)
+            .ok_or_else(|| PackageError::invalid_bundle(app_name, "truncated bplist00 integer"))?;
+        let mut val = 0u64;
+        for &b in slice {
+            val = (val << 8) | u64::from(b);
+        }
+        usize::try_from(val)
+            .map_err(|_| PackageError::invalid_bundle(app_name, "bplist00 integer overflow"))
+    };
+
+    let read_count = |mut pos: usize, low_nibble: u8| -> Result<(usize, usize)> {
+        if low_nibble < 0x0F {
+            return Ok((low_nibble as usize, pos));
+        }
+        let int_marker = *bytes.get(pos).ok_or_else(|| {
+            PackageError::invalid_bundle(app_name, "truncated bplist00 extended length")
+        })?;
+        pos += 1;
+        if (int_marker & 0xF0) != 0x10 {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                "invalid bplist00 extended length marker",
+            ));
+        }
+        let width = 1usize << (int_marker & 0x0F);
+        if width > 8 {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                "unsupported bplist00 extended length width",
+            ));
+        }
+        let val = read_be_uint(pos, width)?;
+        Ok((val, pos + width))
+    };
+
+    match kind {
+        0x00 => {
+            if !matches!(low, 0x00 | 0x08 | 0x09 | 0x0F) {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    format!("invalid bplist00 singleton marker 0x{marker:02x}"),
+                ));
+            }
+        }
+        0x10 => {
+            if low > 4 {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "unsupported bplist00 integer width",
+                ));
+            }
+            let width = 1usize << low;
+            if obj_off + 1 + width > offset_table_offset {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "truncated bplist00 integer",
+                ));
+            }
+        }
+        0x20 => {
+            if !matches!(low, 2 | 3) {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "unsupported bplist00 real width",
+                ));
+            }
+            let width = 1usize << low;
+            if obj_off + 1 + width > offset_table_offset {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "truncated bplist00 real",
+                ));
+            }
+        }
+        0x30 => {
+            if low != 3 || obj_off + 1 + 8 > offset_table_offset {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "invalid or truncated bplist00 date",
+                ));
+            }
+        }
+        0x40 => {
+            let (len, start) = read_count(obj_off + 1, low)?;
+            if start
+                .checked_add(len)
+                .is_none_or(|e| e > offset_table_offset)
+            {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "bplist00 data extends past object table",
+                ));
+            }
+        }
+        0x50 | 0x70 => {
+            let (len, start) = read_count(obj_off + 1, low)?;
+            let end = start.checked_add(len).ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "bplist00 string length overflow")
+            })?;
+            if end > offset_table_offset {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "bplist00 string extends past object table",
+                ));
+            }
+            std::str::from_utf8(&bytes[start..end]).map_err(|_| {
+                PackageError::invalid_bundle(app_name, "invalid UTF-8 string in bplist00")
+            })?;
+        }
+        0x60 => {
+            let (units, start) = read_count(obj_off + 1, low)?;
+            let byte_len = units.checked_mul(2).ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "bplist00 UTF-16 length overflow")
+            })?;
+            let end = start.checked_add(byte_len).ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "bplist00 UTF-16 length overflow")
+            })?;
+            if end > offset_table_offset {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "bplist00 UTF-16 string extends past object table",
+                ));
+            }
+            let u16s: Vec<u16> = bytes[start..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16(&u16s).map_err(|_| {
+                PackageError::invalid_bundle(app_name, "invalid UTF-16 string in bplist00")
+            })?;
+        }
+        0x80 => {
+            let width = (low as usize) + 1;
+            if obj_off + 1 + width > offset_table_offset {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "truncated bplist00 UID",
+                ));
+            }
+        }
+        0xA0 | 0xC0 => {
+            let (count, refs_start) = read_count(obj_off + 1, low)?;
+            let refs_bytes = count.checked_mul(object_ref_size).ok_or_else(|| {
+                PackageError::invalid_bundle(app_name, "bplist00 array size overflow")
+            })?;
+            if refs_start
+                .checked_add(refs_bytes)
+                .is_none_or(|e| e > offset_table_offset)
+            {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "bplist00 array extends past object table",
+                ));
+            }
+            for i in 0..count {
+                let child_ref = read_be_uint(refs_start + i * object_ref_size, object_ref_size)?;
+                validate_bplist_object(
+                    bytes,
+                    offset_table_offset,
+                    offsets,
+                    object_ref_size,
+                    child_ref,
+                    visiting,
+                    validated,
+                    app_name,
+                )?;
+            }
+        }
+        0xD0 => {
+            let (pair_count, refs_start) = read_count(obj_off + 1, low)?;
+            let refs_bytes = pair_count
+                .checked_mul(2)
+                .and_then(|n| n.checked_mul(object_ref_size))
+                .ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "bplist00 dict size overflow")
+                })?;
+            if refs_start
+                .checked_add(refs_bytes)
+                .is_none_or(|e| e > offset_table_offset)
+            {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "bplist00 dict extends past object table",
+                ));
+            }
+            for i in 0..pair_count {
+                let key_ref = read_be_uint(refs_start + i * object_ref_size, object_ref_size)?;
+                let val_ref = read_be_uint(
+                    refs_start + (pair_count + i) * object_ref_size,
+                    object_ref_size,
+                )?;
+                validate_bplist_object(
+                    bytes,
+                    offset_table_offset,
+                    offsets,
+                    object_ref_size,
+                    key_ref,
+                    visiting,
+                    validated,
+                    app_name,
+                )?;
+                validate_bplist_object(
+                    bytes,
+                    offset_table_offset,
+                    offsets,
+                    object_ref_size,
+                    val_ref,
+                    visiting,
+                    validated,
+                    app_name,
+                )?;
+            }
+        }
+        _ => {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                format!("unsupported bplist00 object marker 0x{marker:02x}"),
+            ));
+        }
+    }
+
+    visiting.remove(&obj_idx);
+    validated.insert(obj_idx);
+    Ok(())
 }
