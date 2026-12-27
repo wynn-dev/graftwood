@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -26,12 +25,7 @@ enum Command {
     /// Attach the notarization ticket to an app
     Staple(staple::Options),
     /// Check a signature, everything it covers, and a stapled ticket
-    Verify {
-        /// The app, framework or command-line tool
-        path: PathBuf,
-        #[command(flatten)]
-        options: verify::Options,
-    },
+    Verify(verify::Options),
 }
 
 fn main() -> ExitCode {
@@ -51,14 +45,14 @@ fn main() -> ExitCode {
         Command::Sign(_) => "sign",
         Command::Notarize(_) => "notarize",
         Command::Staple(_) => "staple",
-        Command::Verify { .. } => "verify",
+        Command::Verify(_) => "verify",
     };
     let mut report = Report::new(name, cli.json);
     let result = match &cli.command {
         Command::Sign(options) => sign::run(options, &mut report),
         Command::Notarize(options) => notarize::run(options, &mut report),
         Command::Staple(options) => staple::run(options, &mut report),
-        Command::Verify { path, options } => verify::run(path, options, &mut report),
+        Command::Verify(options) => verify::run(options, &mut report),
     };
     report.finish(result).into()
 }
