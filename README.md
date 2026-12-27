@@ -4,18 +4,19 @@ Build, run, test, debug, sign and ship Apple-platform apps from Linux. For CI pi
 
 ## State today
 
-**The first step works: `gw` signs, notarizes, staples and verifies finished Mac apps and command-line tools on Linux.** Everything else is still a plan.
+**On Linux, `gw` reads Xcode projects, signs and verifies finished Mac software, and staples tickets to notarized apps.** These commands work without Xcode.
 
 | Command | What works | How it was checked |
 |---|---|---|
-| `gw sign` | Apps, frameworks and tools, for one CPU type or universal, with all code inside them. Ad hoc or with a certificate file. Entitlements, hardened runtime, timestamp | On a Mac: Apple's `codesign` accepts the results, and the signed programs run |
-| `gw verify` | Everything the signature covers, all nested code, and a stapled ticket | On a Mac: `codesign` and `gw` refuse the same tampered copies |
+| [`gw project`](crates/gw-project/README.md) | Projects, workspaces and test plans. Lists targets, schemes, configurations, build settings, files and package references | Target, scheme and configuration names and build phase file membership match Xcode 27.3 for pinned versions of NetNewsWire and Ice Cubes. The reader flags [10 toolchain differences](crates/gw-project/README.md#check-the-reference-projects-on-linux) in 2,178 setting comparisons |
+| `gw sign` | Apps, frameworks and tools, for one CPU type or universal, with all code inside them. Ad hoc or with a certificate file. Entitlements, hardened runtime, timestamp | On macOS 27, `codesign` accepted all nine samples and the signed programs ran |
+| `gw verify` | Everything the signature covers, all nested code, and a stapled ticket | `gw verify` on Linux and `codesign` on macOS rejected the same nine tampered copies |
 | `gw notarize` | Sends an app or tool to Apple's notary service, waits, and fetches the log | Only against a stand-in server that follows Apple's documentation. **Not yet used with Apple's real service** |
-| `gw staple` | Fetches an app's ticket and attaches it | On a Mac: Apple's `stapler` and Gatekeeper accept a public notarized app that `gw` stapled |
+| `gw staple` | Fetches an app's ticket and attaches it | On macOS 27, `stapler` and Gatekeeper accepted an already notarized app after `gw` replaced its ticket |
 
-The Mac checks were made with test certificates of our own, on macOS 27. [Commands and results](crates/gw/tests/mac/README.md). A signature with a real Developer ID certificate and a real notarization still wait for a developer account.
+The [macOS 27 signing checks](crates/gw/tests/mac/README.md) used ad hoc signatures and test certificates. We have yet to sign with a real Developer ID certificate or submit to Apple's notary service.
 
-Not supported yet: disk images, installer packages, iPhone apps, Mac App Store certificates, and frameworks with more than one version. `gw` stops with an error on these. `gw verify` doesn't ask whether a certificate was revoked. Apple doesn't document the ticket format or the server that hands tickets out, so stapling can break when Apple changes them.
+Signing does not yet support disk images, installer packages, iPhone apps, Mac App Store certificates or frameworks with more than one version. `gw verify` doesn't ask whether a certificate was revoked. Apple doesn't document the ticket format or the server that hands tickets out, so stapling can break when Apple changes them.
 
 - [PLAN.md](PLAN.md): what we will build, in which order, how we prove it, and what could stop it.
 - [COVERAGE.md](COVERAGE.md): 124 needs, the route to each on arm64 and x86-64 Linux, and the best result other projects have published.
@@ -27,6 +28,10 @@ You need Linux on x86-64 or arm64, Rust 1.89 or newer, and OpenSSL 3 with its he
 ```sh
 cargo install --git https://github.com/wynn-dev/graftwood gw
 
+gw project Demo.xcodeproj --configuration Debug SDKROOT=iphoneos
+gw project Demo.xcworkspace --json
+gw project Tests.xctestplan
+
 gw sign Some.app                 # ad hoc: enough to run it on your own Mac
 
 export GW_CERTIFICATE=developer-id.p12 GW_CERTIFICATE_PASSWORD_FILE=password.txt
@@ -37,7 +42,7 @@ gw staple Some.app --wait 10m
 gw verify Some.app
 ```
 
-[`crates/gw/release-app.sh`](crates/gw/release-app.sh) does the last four in one go. Every command takes `--json`, reports how long each step took, and ends with exit code 0, 1 for a failure, 2 for wrong options, or 3 when Apple needs more time than `--timeout`. Passwords and keys come only from files and environment variables, and are never printed. `gw <command> --help` lists all options.
+[`crates/gw/release-app.sh`](crates/gw/release-app.sh) does the last four in one go. Every command takes `--json`, reports how long each step took, and ends with exit code 0, 1 for a failure, 2 for wrong options, or 3 when Apple needs more time than `--timeout`. Signing and notary credentials come from files and environment variables. Project output includes build setting values, so treat it as sensitive if your project stores secrets there. `gw <command> --help` lists all options.
 
 ## The idea
 
@@ -45,7 +50,7 @@ gw verify Some.app
 - **Builds of common apps** run on any Linux with the SDK files from your own copy of Xcode.
 - **The iOS Simulator** runs as ordinary Linux processes, on a system layer we write ourselves. This is a bet, and we test it early and in small steps.
 
-One command-line tool, `gw`, does all of it.
+The goal is to do all of this through one command-line tool, `gw`.
 
 ## What you must supply
 
@@ -55,12 +60,12 @@ Some steps need Apple's software: Xcode, its SDK files or a simulator runtime. Y
 
 ## Licence
 
-graftwood is under the [Apache License 2.0](LICENSE). `gw` uses OpenSSL 3 (Apache-2.0) and these Rust crates directly:
+graftwood is under the [Apache License 2.0](LICENSE). `gw` uses OpenSSL 3 (Apache-2.0). The table lists direct third-party Rust dependencies of `gw` and its project reader.
 
 | Licence | Crates |
 |---|---|
 | Apache-2.0 | openssl |
-| MIT or Apache-2.0 | base64, clap, serde_json, tempfile, time, ureq |
+| MIT or Apache-2.0 | anyhow, base64, clap, indexmap, regex, roxmltree, serde, serde_json, tempfile, time, ureq |
 | MIT | plist, zip |
 | MIT or Unlicense | walkdir |
 

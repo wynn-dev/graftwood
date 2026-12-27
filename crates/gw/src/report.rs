@@ -22,6 +22,10 @@ impl Report {
         Self { command, json, started: Instant::now(), steps: Vec::new(), facts: Map::new() }
     }
 
+    pub(crate) fn is_json(&self) -> bool {
+        self.json
+    }
+
     /// Runs one step and records how long it took, also when it fails.
     pub fn step<T>(&mut self, name: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
         let started = Instant::now();

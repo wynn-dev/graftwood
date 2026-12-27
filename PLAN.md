@@ -1,6 +1,6 @@
 # Plan
 
-Status, 27 December 2026: nothing is built. This is the order we will build in, and how we decide whether to go on.
+As of 27 December 2026, [`gw`](README.md#state-today) reads Xcode projects and can sign, verify and staple Mac apps on Linux. Parts of L1 and L3 work. The tables below describe the goals for each step.
 
 Numbers are marked [M] measured by us on a reference Mac, [P] published by the linked project, or [E] estimated. The needs behind each step are in [COVERAGE.md](COVERAGE.md).
 
@@ -19,7 +19,7 @@ Every need of a CI pipeline or coding agent that works on Apple-platform apps, m
 | Apple's own build tools on that layer | **A bet.** [Xcode 27.3 runs on an Arm runner](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/blob/HEAD/README.md) through iDroid, another project [P, 27 December 2026] |
 | Mac desktop apps on that layer | **The longest bet.** Experimental everywhere |
 
-## What it looks like
+## Planned design
 
 **One tool.** `gw` is the only thing to learn. A thin MCP server, one CI action and one container image call the same engine. Each command can print JSON, says how long each step took, and says where it ran.
 
@@ -48,7 +48,7 @@ Left out until somebody needs it: a public daemon protocol, client libraries, an
 
 ## What we write, and what we build on
 
-We write `gw`, the project reader, the resource compilers, the signer, the packagers, the Apple web clients, the system layer, the Metal server, the test runner and later the translator. The tool is planned in Rust, the layer in C and C++.
+We write `gw`, the project reader, the resource compilers, the signer, the packagers, the Apple web clients, the system layer, the Metal server, the test runner and later the translator. The tool is written in Rust. We plan to use C and C++ for the layer.
 
 We read other Linux projects' documentation and measurements, not their source, and copy nothing from them.
 
@@ -82,7 +82,9 @@ The two tracks run at the same time.
 | **L4 Build common apps** | Build common Swift, Objective-C, React Native, Flutter and Rust apps on any Linux with your SDK files. Anything unsupported stops with a clear message | The same commit built on both sides. We compare the contents, launch both and time both. First workload: NetNewsWire at tag `iOS-7.4.1-7256`, then Ice Cubes |
 | **L5 Attached iPhones** (any time) | Install, test, debug and read logs on an iPhone plugged into Linux | The same tests on the same phone from Linux and from the Mac |
 
-L1 needs no Apple software and starts now. Self-made certificates cover most of its tests. Notarizing for real needs a developer account.
+**L1 today.** In [checks on macOS 27](crates/gw/tests/mac/README.md), `codesign` accepted nine samples signed ad hoc or with test certificates and rejected nine altered copies. Gatekeeper and `stapler` accepted an already notarized app after `gw` replaced its ticket. [Notary client tests](crates/gw/tests/notarize_and_staple.rs) use a stand-in server. Developer ID signing and a real notary submission remain untested.
+
+**L3 today.** For pinned versions of NetNewsWire and Ice Cubes, [`gw project`](crates/gw-project/README.md) matches Xcode 27.3's lists of targets, schemes and configurations and the files in each build phase. The Debug and Release comparisons flag ten toolchain differences in 2,178 setting values. The reader reports package references and pins. Package resolution, builds and tests remain planned.
 
 ### Track 2: the system layer, arm64 first
 
