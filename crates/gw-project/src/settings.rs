@@ -123,11 +123,15 @@ impl ProjectReader<'_> {
         }
         layers.push(base);
         let mut inline = vec![];
-        for (key, value) in cfg["buildSettings"]
+        // Inline settings use sorted keys. xcconfig assignments keep their include order.
+        let mut keys: Vec<_> = cfg["buildSettings"]
             .as_object()
             .with_context(|| format!("{}: expected buildSettings dictionary", self.doc.at(id)))?
-        {
-            let value = if value.is_array() {
+            .keys()
+            .collect();
+        keys.sort_unstable();
+        for key in keys {
+            let value = if cfg["buildSettings"][key].is_array() {
                 cfg["buildSettings"].ids(key)?.join(" ")
             } else {
                 cfg["buildSettings"].field(key)?.to_owned()
@@ -167,8 +171,6 @@ impl ProjectReader<'_> {
             raw.insert("SDKROOT".into(), sdk.to_owned());
         }
         for layer in &layers {
-            // A matching conditional replaces the unconditional assignment in the same layer.
-            let mut selected = BTreeMap::new();
             for a in layer {
                 if a.selectors
                     .iter()
@@ -179,16 +181,7 @@ impl ProjectReader<'_> {
                 if !a.matches(sdk, config, options) {
                     continue;
                 }
-                selected
-                    .entry(&a.key)
-                    .and_modify(|rank: &mut usize| *rank = (*rank).max(a.selectors.len()))
-                    .or_insert(a.selectors.len());
-            }
-            for a in layer {
                 let key = &a.key;
-                if selected.get(key) != Some(&a.selectors.len()) || !a.matches(sdk, config, options) {
-                    continue;
-                }
                 let prior = raw.get(key).map_or("", String::as_str);
                 let mut value = a.value.clone();
                 for name in ["inherited", key] {
@@ -233,7 +226,7 @@ impl ProjectReader<'_> {
                 needs.insert(key.into());
             }
         }
-        if target["productType"].as_str().is_some_and(|t| t.ends_with("-test")) {
+        if target["productType"].as_str().is_some_and(crate::is_test_bundle) {
             needs.extend(
                 ["OTHER_SWIFT_FLAGS", "LD_RUNPATH_SEARCH_PATHS", "DEBUG_INFORMATION_FORMAT"]
                     .map(str::to_owned),
@@ -248,7 +241,7 @@ impl ProjectReader<'_> {
     }
 }
 
-static VARIABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\(([^()]+)\)|\$\{([^{}]+)\}").unwrap());
+static VARIABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\(([^()]*)\)|\$\{([^{}]*)\}").unwrap());
 
 fn expand(
     key: &str,
@@ -284,7 +277,7 @@ fn expand(
                 };
             }
             result.push_str(&value);
-        } else {
+        } else if !name.is_empty() {
             needs.insert(name.to_owned());
             result.push_str(token.as_str());
         }

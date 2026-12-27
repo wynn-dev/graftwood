@@ -280,7 +280,7 @@ pub fn read(path: impl AsRef<Path>, options: &Options) -> Result<Workspace> {
         result.packages(&project)?;
         result.schemes(&path, &project.root)?;
         for target in &project.targets {
-            if target.product_type.ends_with("-test") {
+            if crate::is_test_bundle(&target.product_type) {
                 continue;
             }
             if target.product_type.ends_with("app-extension")

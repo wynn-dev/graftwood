@@ -62,6 +62,10 @@ pub struct Target {
     pub phases: Vec<Phase>,
 }
 
+fn is_test_bundle(product_type: &str) -> bool {
+    product_type.ends_with("-test") || product_type == "com.apple.product-type.bundle.ui-testing"
+}
+
 fn read_text(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| path.display().to_string())
 }
@@ -94,9 +98,16 @@ impl<'a> ProjectReader<'a> {
         ensure!(t.ids("buildRules")?.is_empty(), "custom build rules are unsupported");
         let (settings, needs_sdk) = self.resolve(t, config)?;
         let mut dependencies = vec![];
+        let mut products = t.ids("packageProductDependencies")?;
         for dep in t.ids("dependencies")? {
             let item = self.doc.expect(dep, "PBXTargetDependency")?;
             if !files::applies(&files::platforms(item)?, &settings) {
+                continue;
+            }
+            if let Some(product) = item["productRef"].as_str() {
+                if !products.contains(&product) {
+                    products.push(product);
+                }
                 continue;
             }
             let target = if let Some(target) = item["target"].as_str() {
@@ -131,7 +142,7 @@ impl<'a> ProjectReader<'a> {
             }
         }
         let mut package_products = vec![];
-        for product in t.ids("packageProductDependencies")? {
+        for product in products {
             package_products.push(
                 self.doc.expect(product, "XCSwiftPackageProductDependency")?.field("productName")?.to_owned(),
             );

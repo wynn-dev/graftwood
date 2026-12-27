@@ -187,3 +187,74 @@ fn broken_configs_and_xml_fail_at_the_input() {
     let error = read(&ws, &Options::default()).unwrap_err();
     assert!(format!("{error:#}").contains("contents.xcworkspacedata: 2:1"));
 }
+
+#[test]
+fn conditional_settings_chain_in_dictionary_and_include_order() {
+    let project = PROJECT.replace(
+        "SDKROOT=iphoneos;",
+        r#"SDKROOT=iphoneos;
+        "INLINE[sdk=iphoneos*][config=Debug]" = "$(inherited) debug";
+        "INLINE[sdk=iphoneos*]" = "$(inherited) device";
+        INLINE = base;"#,
+    );
+    let dir = fixture(&project);
+    fs::write(dir.path().join("Common.xcconfig"), "CODE_SIGN_IDENTITY[sdk=iphoneos*] = iPhone Developer\n")
+        .unwrap();
+    fs::write(
+        dir.path().join("App.xcconfig"),
+        r#"#include "Common.xcconfig"
+CODE_SIGN_IDENTITY = Apple Development
+OTHER_LDFLAGS = -ObjC
+OTHER_LDFLAGS[sdk=iphoneos*] = $(inherited) -framework UIKit
+"#,
+    )
+    .unwrap();
+    let ws = read(dir.path().join("Demo.xcodeproj"), &Options::default()).unwrap();
+    let settings = &ws.projects[0].targets[0].settings;
+    assert_eq!(settings["OTHER_LDFLAGS"], "-ObjC -framework UIKit");
+    assert_eq!(settings["CODE_SIGN_IDENTITY"], "Apple Development");
+    assert_eq!(settings["INLINE"], "base device debug");
+}
+
+#[test]
+fn package_dependencies_are_products_outside_the_target_graph() {
+    let project = PROJECT
+        .replace("dependencies=(D,);", "dependencies=(D, Tool, Lib,); packageProductDependencies=(Library,);")
+        .replace(
+            "D = {",
+            r#"Tool = {isa=PBXTargetDependency; productRef=Generator;};
+        Lib = {isa=PBXTargetDependency; productRef=Library;};
+        Generator = {isa=XCSwiftPackageProductDependency; productName=Tool;};
+        Library = {isa=XCSwiftPackageProductDependency; productName=Kit;};
+        D = {"#,
+        );
+    let dir = fixture(&project);
+    let ws = read(dir.path().join("Demo.xcodeproj"), &Options::default()).unwrap();
+    let app = &ws.projects[0].targets[0];
+    assert_eq!(app.package_products, ["Kit", "Tool"]);
+    assert_eq!(app.dependencies, ["Generate"]);
+    assert_eq!(ws.build_order, ["Generate", "App"]);
+}
+
+#[test]
+fn ui_test_bundles_share_xctest_settings_and_have_no_generated_scheme() {
+    let dir = fixture(
+        &PROJECT.replace("productType=application", "productType=com.apple.product-type.bundle.ui-testing"),
+    );
+    let ws = read(dir.path().join("Demo.xcodeproj"), &Options::default()).unwrap();
+    assert!(!ws.schemes.contains_key("Demo App"));
+    for key in ["OTHER_SWIFT_FLAGS", "LD_RUNPATH_SEARCH_PATHS", "DEBUG_INFORMATION_FORMAT"] {
+        assert!(ws.projects[0].targets[0].needs_sdk.contains(key), "{key}");
+    }
+}
+
+#[test]
+fn empty_macros_escape_url_slashes() {
+    let dir = fixture(PROJECT);
+    fs::write(dir.path().join("Common.xcconfig"), "URL = https:/$()/api.example.com/${}v1 // comment\n")
+        .unwrap();
+    let ws = read(dir.path().join("Demo.xcodeproj"), &Options::default()).unwrap();
+    let app = &ws.projects[0].targets[0];
+    assert_eq!(app.settings["URL"], "https://api.example.com/v1");
+    assert!(!app.needs_sdk.contains(""));
+}
