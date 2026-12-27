@@ -1600,3 +1600,223 @@ fn dmg_hfs_u20d0_collision_xml_decl_dup_attrs_and_pkg_raw_appledouble_without_xa
     no_xattr_opts.preserve_xattrs = false;
     assert!(create_pkg_bytes(&raw_ad_tree, &no_xattr_opts, None).is_err());
 }
+
+#[test]
+fn zip_rejects_absolute_symlinked_parent_and_trailing_slash_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Z2");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("data"), b"new").unwrap();
+    let zip_path = dir.path().join("z2.zip");
+    create_zip_file(&src, &zip_path, false, &ZipOptions::default()).unwrap();
+
+    // M28: absolute destination whose parent is a symlink pointing to an existing subdir.
+    let target_dir = dir.path().join("O2");
+    fs::create_dir_all(target_dir.join("sub")).unwrap();
+    fs::write(target_dir.join("sub/data"), b"old").unwrap();
+    let link = dir.path().join("out2");
+    std::os::unix::fs::symlink(&target_dir, &link).unwrap();
+
+    let abs_symlinked_sub = std::path::PathBuf::from(format!("{}/sub/", link.display()));
+    assert!(extract_zip_file(&zip_path, &abs_symlinked_sub).is_err());
+    assert_eq!(fs::read(target_dir.join("sub/data")).unwrap(), b"old");
+
+    // Also reject when the child under the symlinked parent does not yet exist.
+    let abs_symlinked_new = std::path::PathBuf::from(format!("{}/newsub/", link.display()));
+    assert!(extract_zip_file(&zip_path, &abs_symlinked_new).is_err());
+    assert!(!target_dir.join("newsub").exists());
+
+    // M18: trailing slash directly on a symlinked destination.
+    let abs_trailing_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+    assert!(extract_zip_file(&zip_path, &abs_trailing_slash).is_err());
+}
+
+#[test]
+fn ipa_and_dmg_strict_plist_bplist_fat_macho_and_xml_encoding_checks() {
+    let ios_exe = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"ios-exe");
+    let make_app = |plist_bytes: Vec<u8>| FileTree {
+        entries: vec![
+            TreeEntry {
+                path: "T.app".to_string(),
+                mode: 0o755,
+                kind: EntryKind::Directory,
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "T.app/Demo".to_string(),
+                mode: 0o755,
+                kind: EntryKind::File(ios_exe.clone()),
+                xattrs: BTreeMap::new(),
+            },
+            TreeEntry {
+                path: "T.app/Info.plist".to_string(),
+                mode: 0o644,
+                kind: EntryKind::File(plist_bytes),
+                xattrs: BTreeMap::new(),
+            },
+        ],
+    };
+
+    // M29: damaged fat Mach-O with nfat_arch = 34 (and 0, 44) in Frameworks/ must be rejected.
+    let dylib_a = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, PLATFORM_IOS, b"fw-a");
+    let dylib_b = make_synthetic_macho(0x0000_000C, 9, PLATFORM_IOS, b"fw-b");
+    let fat_base = create_universal(&[dylib_a.as_slice(), dylib_b.as_slice()]).unwrap();
+    for bad_nfat in [0u8, 34u8, 44u8] {
+        let mut damaged_fat = fat_base.clone();
+        damaged_fat[7] = bad_nfat;
+        let mut tree = make_app(
+            b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string></dict></plist>"
+                .to_vec(),
+        );
+        tree.entries.push(TreeEntry {
+            path: "T.app/Frameworks".to_string(),
+            mode: 0o755,
+            kind: EntryKind::Directory,
+            xattrs: BTreeMap::new(),
+        });
+        tree.entries.push(TreeEntry {
+            path: "T.app/Frameworks/F.framework".to_string(),
+            mode: 0o755,
+            kind: EntryKind::Directory,
+            xattrs: BTreeMap::new(),
+        });
+        tree.entries.push(TreeEntry {
+            path: "T.app/Frameworks/F.framework/F".to_string(),
+            mode: 0o755,
+            kind: EntryKind::File(damaged_fat),
+            xattrs: BTreeMap::new(),
+        });
+        tree.entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+        assert!(
+            create_ipa_bytes(&tree, &IpaOptions::default()).is_err(),
+            "expected damaged fat Mach-O with nfat_arch={bad_nfat} to fail IPA packaging"
+        );
+    }
+
+    // M30: invalid nested XML plist values and ambiguous/duplicate CFBundleExecutable must fail.
+    for bad_plist in [
+        // Nested dict missing value
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key></dict></dict></plist>".as_slice(),
+        // Invalid integer NaN
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>Count</key><integer>NaN</integer></dict></plist>".as_slice(),
+        // Duplicate CFBundleExecutable with trailing false
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>CFBundleExecutable</key><false/></dict></plist>".as_slice(),
+        // Non-string CFBundleExecutable
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><false/></dict></plist>".as_slice(),
+        // Unknown XML plist element
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>X</key><bogus/></dict></plist>".as_slice(),
+        // Bad base64 in <data>
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>D</key><data>!!!</data></dict></plist>".as_slice(),
+        // Bad date
+        b"<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string><key>T</key><date>not-a-date</date></dict></plist>".as_slice(),
+    ] {
+        assert!(
+            create_ipa_bytes(&make_app(bad_plist.to_vec()), &IpaOptions::default()).is_err(),
+            "expected invalid XML Info.plist to fail: {}",
+            String::from_utf8_lossy(bad_plist)
+        );
+    }
+
+    // M30 + M32: valid rich XML plist with all plist value types and legal whitespace in closing tags must succeed.
+    let rich_spaced_plist = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<plist version=\"1.0\"><dict>",
+        "<key>CFBundleExecutable</key><string>Demo</string >",
+        "<key>CFBundleIdentifier</key><string>test.demo</string>",
+        "<key>BuildNum</key><integer>42</integer>",
+        "<key>Scale</key><real>2.5</real>",
+        "<key>Enabled</key><true/>",
+        "<key>Disabled</key><false/>",
+        "<key>Blob</key><data>SGVsbG8=</data>",
+        "<key>Built</key><date>2026-12-27T12:00:00Z</date>",
+        "<key>URLTypes</key><array><dict><key>Schemes</key><array><string>demo</string></array></dict></array>",
+        "</dict ></plist >"
+    );
+    let ok_ipa =
+        create_ipa_bytes(&make_app(rich_spaced_plist.as_bytes().to_vec()), &IpaOptions::default()).unwrap();
+    let verified = verify_ipa(&ok_ipa).unwrap();
+    assert_eq!(verified.executable_name.as_deref(), Some("Demo"));
+    assert_eq!(verified.bundle_identifier.as_deref(), Some("test.demo"));
+
+    // M31: bplist00 with a nested dictionary whose key ref points to an array (not a string).
+    let build_nested_bplist = |nested_key_ref: u8| -> Vec<u8> {
+        let mut buf = b"bplist00".to_vec();
+        let mut offsets = Vec::new();
+        // 0: root dict { key 1 -> val 2, key 3 -> val 4 }
+        offsets.push(buf.len() as u8);
+        buf.extend_from_slice(&[0xD2, 1, 3, 2, 4]);
+        // 1: "CFBundleExecutable"
+        offsets.push(buf.len() as u8);
+        let k1 = b"CFBundleExecutable";
+        buf.extend_from_slice(&[0x5F, 0x10, k1.len() as u8]);
+        buf.extend_from_slice(k1);
+        // 2: "Demo"
+        offsets.push(buf.len() as u8);
+        buf.push(0x54);
+        buf.extend_from_slice(b"Demo");
+        // 3: "CFBundleURLTypes"
+        offsets.push(buf.len() as u8);
+        let k3 = b"CFBundleURLTypes";
+        buf.extend_from_slice(&[0x5F, 0x10, k3.len() as u8]);
+        buf.extend_from_slice(k3);
+        // 4: array [5]
+        offsets.push(buf.len() as u8);
+        buf.extend_from_slice(&[0xA1, 5]);
+        // 5: nested dict { nested_key_ref -> 7 }
+        offsets.push(buf.len() as u8);
+        buf.extend_from_slice(&[0xD1, nested_key_ref, 7]);
+        // 6: "CFBundleURLSchemes"
+        offsets.push(buf.len() as u8);
+        let k6 = b"CFBundleURLSchemes";
+        buf.extend_from_slice(&[0x5F, 0x10, k6.len() as u8]);
+        buf.extend_from_slice(k6);
+        // 7: array [8]
+        offsets.push(buf.len() as u8);
+        buf.extend_from_slice(&[0xA1, 8]);
+        // 8: "demo"
+        offsets.push(buf.len() as u8);
+        buf.push(0x54);
+        buf.extend_from_slice(b"demo");
+
+        let offset_table_offset = buf.len() as u64;
+        buf.extend_from_slice(&offsets);
+        let mut trailer = [0u8; 32];
+        trailer[6] = 1; // offset_int_size
+        trailer[7] = 1; // object_ref_size
+        trailer[8..16].copy_from_slice(&(offsets.len() as u64).to_be_bytes());
+        trailer[16..24].copy_from_slice(&0u64.to_be_bytes()); // top_object
+        trailer[24..32].copy_from_slice(&offset_table_offset.to_be_bytes());
+        buf.extend_from_slice(&trailer);
+        buf
+    };
+    // Valid nested string key (ref 6) succeeds.
+    let valid_nested_ipa =
+        create_ipa_bytes(&make_app(build_nested_bplist(6)), &IpaOptions::default()).unwrap();
+    assert!(verify_ipa(&valid_nested_ipa).is_ok());
+    // Invalid nested array key (ref 7) fails.
+    assert!(create_ipa_bytes(&make_app(build_nested_bplist(7)), &IpaOptions::default()).is_err());
+
+    // M33: DMG XML declaring UTF-16 while containing UTF-8 bytes must fail verify_dmg.
+    let single = FileTree {
+        entries: vec![TreeEntry {
+            path: "f.txt".to_string(),
+            mode: 0o644,
+            kind: EntryKind::File(b"ok".to_vec()),
+            xattrs: BTreeMap::new(),
+        }],
+    };
+    let mut utf16_dmg = create_dmg_bytes(&single, &DmgOptions::new("Vol"), None).unwrap();
+    let needle = b"UTF-8\"?>\n";
+    let repl = b"UTF-16\"?>";
+    let pos = utf16_dmg
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("DMG XML contains UTF-8 declaration");
+    utf16_dmg[pos..pos + needle.len()].copy_from_slice(repl);
+    assert!(verify_dmg(&utf16_dmg).is_err());
+
+    // M33: IPA XML Info.plist declaring UTF-16 while UTF-8 must also fail.
+    let utf16_plist =
+        b"<?xml version=\"1.0\" encoding=\"UTF-16\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Demo</string></dict></plist>";
+    assert!(create_ipa_bytes(&make_app(utf16_plist.to_vec()), &IpaOptions::default()).is_err());
+}

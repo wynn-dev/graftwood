@@ -335,10 +335,15 @@ fn looks_like_macho(data: &[u8]) -> bool {
         if data.len() < 8 {
             return true;
         }
-        // Disambiguate Java .class (0xCAFEBABE + minor/major version >= 45) from Fat Mach-O.
-        // Matches inspect_macho's 1..=32 architecture slice bound.
-        let nfat = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-        return (1..=32).contains(&nfat);
+        // Disambiguate Java .class (0xCAFEBABE + u16 minor + u16 major >= 45)
+        // from Fat Mach-O (0xCAFEBABE + u32 nfat_arch). Any nfat_arch in 0..45
+        // (including damaged counts 0 or 33..44) has major < 45 and cannot be
+        // a Java class file, so it is forwarded to inspect_macho.
+        let minor = u16::from_be_bytes([data[4], data[5]]);
+        let major = u16::from_be_bytes([data[6], data[7]]);
+        let is_java_class =
+            data.len() >= 10 && major >= 45 && (minor == 0 || minor == 0xFFFF || (major == 45 && minor <= 3));
+        return !is_java_class;
     }
     false
 }
@@ -354,10 +359,7 @@ fn parse_plist_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Opt
     validate_well_formed_xml(text, "plist", "IPA Info.plist")
         .map_err(|e| PackageError::invalid_bundle(app_name, format!("malformed XML Info.plist: {e}")))?;
 
-    let pairs = parse_xml_plist_root_dict(text, app_name)?;
-    let bundle_id = pairs.get("CFBundleIdentifier").cloned();
-    let executable = pairs.get("CFBundleExecutable").cloned();
-    Ok((bundle_id, executable))
+    parse_xml_plist_root_dict(text, app_name)
 }
 
 fn skip_xml_trivia(xml: &str, i: &mut usize) {
@@ -444,6 +446,38 @@ fn read_open_tag<'a>(xml: &'a str, i: &mut usize, app_name: &str) -> Result<(&'a
     Err(PackageError::invalid_bundle(app_name, format!("unterminated XML tag <{name}> in Info.plist")))
 }
 
+const MAX_PLIST_DEPTH: usize = 128;
+
+/// Consume a closing XML tag `</expected[ \t\r\n]*>` if present at `*i`.
+/// Returns `Ok(false)` when `*i` does not start with `</`.
+fn try_consume_close_tag(xml: &str, i: &mut usize, expected: &str, app_name: &str) -> Result<bool> {
+    if !xml[*i..].starts_with("</") {
+        return Ok(false);
+    }
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    let mut pos = *i + 2;
+    let name_start = pos;
+    while pos < len && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'>' {
+        pos += 1;
+    }
+    let name = &xml[name_start..pos];
+    while pos < len && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+        pos += 1;
+    }
+    if pos >= len || bytes[pos] != b'>' {
+        return Err(PackageError::invalid_bundle(app_name, "unterminated closing tag in Info.plist"));
+    }
+    if name != expected {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            format!("expected </{expected}>, found </{name}> in Info.plist"),
+        ));
+    }
+    *i = pos + 1;
+    Ok(true)
+}
+
 /// Read text/CDATA content of a leaf XML element (ignoring nested comments) up to `</tag>`.
 fn read_leaf_element_text(xml: &str, i: &mut usize, tag: &str, app_name: &str) -> Result<String> {
     let bytes = xml.as_bytes();
@@ -462,18 +496,7 @@ fn read_leaf_element_text(xml: &str, i: &mut usize, tag: &str, app_name: &str) -
                 })?;
                 out.push_str(&xml[*i + 9..*i + 9 + end]);
                 *i += 9 + end + 3;
-            } else if xml[*i..].starts_with("</") {
-                let close_end = xml[*i..].find('>').ok_or_else(|| {
-                    PackageError::invalid_bundle(app_name, "unterminated closing tag in Info.plist")
-                })?;
-                let close_name = xml[*i + 2..*i + close_end].trim();
-                if close_name != tag {
-                    return Err(PackageError::invalid_bundle(
-                        app_name,
-                        format!("expected </{tag}>, found </{close_name}> in Info.plist"),
-                    ));
-                }
-                *i += close_end + 1;
+            } else if try_consume_close_tag(xml, i, tag, app_name)? {
                 return Ok(out);
             } else {
                 return Err(PackageError::invalid_bundle(
@@ -494,57 +517,201 @@ fn read_leaf_element_text(xml: &str, i: &mut usize, tag: &str, app_name: &str) -
     Err(PackageError::invalid_bundle(app_name, format!("unclosed <{tag}> in Info.plist")))
 }
 
-/// Skip the remainder of an already-opened XML element (depth starts at 1), honoring
-/// comments, CDATA, and self-closing tags.
-fn skip_open_element_body(xml: &str, i: &mut usize, app_name: &str) -> Result<()> {
-    let bytes = xml.as_bytes();
-    let len = bytes.len();
-    let mut depth = 1usize;
-    while *i < len && depth > 0 {
-        if bytes[*i] != b'<' {
-            *i += 1;
-            continue;
-        }
-        if xml[*i..].starts_with("<!--") {
-            let end = xml[*i + 4..].find("-->").ok_or_else(|| {
-                PackageError::invalid_bundle(app_name, "unterminated comment in Info.plist")
-            })?;
-            *i += 4 + end + 3;
-        } else if xml[*i..].starts_with("<![CDATA[") {
-            let end = xml[*i + 9..]
-                .find("]]>")
-                .ok_or_else(|| PackageError::invalid_bundle(app_name, "unterminated CDATA in Info.plist"))?;
-            *i += 9 + end + 3;
-        } else if xml[*i..].starts_with("<?") {
-            let end = xml[*i + 2..]
-                .find("?>")
-                .ok_or_else(|| PackageError::invalid_bundle(app_name, "unterminated PI in Info.plist"))?;
-            *i += 2 + end + 2;
-        } else if xml[*i..].starts_with("</") {
-            let end = xml[*i..].find('>').ok_or_else(|| {
-                PackageError::invalid_bundle(app_name, "unterminated closing tag in Info.plist")
-            })?;
-            *i += end + 1;
-            depth -= 1;
-        } else {
-            let (_, self_closing) = read_open_tag(xml, i, app_name)?;
-            if !self_closing {
-                depth += 1;
-            }
-        }
+enum XmlPlistValue {
+    String(String),
+    Other,
+}
+
+fn validate_plist_integer(s: &str, app_name: &str) -> Result<()> {
+    if s.is_empty() {
+        return Err(PackageError::invalid_bundle(app_name, "empty <integer> in Info.plist"));
     }
-    if depth != 0 {
-        return Err(PackageError::invalid_bundle(app_name, "unclosed XML element in Info.plist"));
+    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        if hex.is_empty() || u128::from_str_radix(hex, 16).is_err() {
+            return Err(PackageError::invalid_bundle(
+                app_name,
+                format!("invalid hex <integer> '{s}' in Info.plist"),
+            ));
+        }
+        return Ok(());
+    }
+    if rest.is_empty()
+        || !rest.bytes().all(|b| b.is_ascii_digit())
+        || (s.parse::<i128>().is_err() && s.parse::<u128>().is_err())
+    {
+        return Err(PackageError::invalid_bundle(app_name, format!("invalid <integer> '{s}' in Info.plist")));
     }
     Ok(())
 }
 
-/// Strictly parse top-level `<key>` -> `<string>` pairs from the direct root `<dict>`
-/// child of `<plist>`, ignoring XML comments and skipping non-string value elements.
-fn parse_xml_plist_root_dict(
-    xml: &str,
-    app_name: &str,
-) -> Result<std::collections::BTreeMap<String, String>> {
+fn validate_plist_real(s: &str, app_name: &str) -> Result<()> {
+    if s.is_empty() || s.parse::<f64>().is_err() {
+        return Err(PackageError::invalid_bundle(app_name, format!("invalid <real> '{s}' in Info.plist")));
+    }
+    Ok(())
+}
+
+fn validate_plist_base64(s: &str, app_name: &str) -> Result<()> {
+    let clean: Vec<u8> = s.bytes().filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')).collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err(PackageError::invalid_bundle(app_name, "invalid base64 length in Info.plist <data>"));
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 {
+        return Err(PackageError::invalid_bundle(app_name, "invalid base64 padding in Info.plist <data>"));
+    }
+    let body = &clean[..clean.len() - pad];
+    if !body.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/') {
+        return Err(PackageError::invalid_bundle(app_name, "invalid base64 character in Info.plist <data>"));
+    }
+    Ok(())
+}
+
+fn validate_plist_date(s: &str, app_name: &str) -> Result<()> {
+    let without_z = s.strip_suffix('Z').ok_or_else(|| {
+        PackageError::invalid_bundle(app_name, format!("invalid <date> '{s}' in Info.plist"))
+    })?;
+    let main = match without_z.split_once('.') {
+        Some((m, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    format!("invalid <date> '{s}' in Info.plist"),
+                ));
+            }
+            m
+        }
+        None => without_z,
+    };
+    let b = main.as_bytes();
+    let valid_shape = b.len() == 19
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18].iter().all(|&idx| b[idx].is_ascii_digit());
+    if !valid_shape {
+        return Err(PackageError::invalid_bundle(app_name, format!("invalid <date> '{s}' in Info.plist")));
+    }
+    let month: u32 = main[5..7].parse().unwrap_or(0);
+    let day: u32 = main[8..10].parse().unwrap_or(0);
+    let hour: u32 = main[11..13].parse().unwrap_or(99);
+    let minute: u32 = main[14..16].parse().unwrap_or(99);
+    let second: u32 = main[17..19].parse().unwrap_or(99);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return Err(PackageError::invalid_bundle(app_name, format!("invalid <date> '{s}' in Info.plist")));
+    }
+    Ok(())
+}
+
+/// Strictly parse and validate any XML Property List value element according to
+/// Apple's PropertyList-1.0 DTD.
+fn parse_xml_plist_value(xml: &str, i: &mut usize, depth: usize, app_name: &str) -> Result<XmlPlistValue> {
+    if depth > MAX_PLIST_DEPTH {
+        return Err(PackageError::invalid_bundle(app_name, "XML Info.plist nesting exceeds limit"));
+    }
+    let (tag, empty) = read_open_tag(xml, i, app_name)?;
+    match tag {
+        "string" => {
+            let val = if empty { String::new() } else { read_leaf_element_text(xml, i, "string", app_name)? };
+            Ok(XmlPlistValue::String(val))
+        }
+        "dict" => {
+            if !empty {
+                loop {
+                    skip_xml_trivia(xml, i);
+                    if try_consume_close_tag(xml, i, "dict", app_name)? {
+                        break;
+                    }
+                    let (ktag, kempty) = read_open_tag(xml, i, app_name)?;
+                    if ktag != "key" {
+                        return Err(PackageError::invalid_bundle(
+                            app_name,
+                            format!("expected <key> in Info.plist <dict>, got <{ktag}>"),
+                        ));
+                    }
+                    let key =
+                        if kempty { String::new() } else { read_leaf_element_text(xml, i, "key", app_name)? };
+                    skip_xml_trivia(xml, i);
+                    if xml[*i..].starts_with("</") {
+                        return Err(PackageError::invalid_bundle(
+                            app_name,
+                            format!("Info.plist <key>{key}</key> is missing a value element"),
+                        ));
+                    }
+                    parse_xml_plist_value(xml, i, depth + 1, app_name)?;
+                }
+            }
+            Ok(XmlPlistValue::Other)
+        }
+        "array" => {
+            if !empty {
+                loop {
+                    skip_xml_trivia(xml, i);
+                    if try_consume_close_tag(xml, i, "array", app_name)? {
+                        break;
+                    }
+                    parse_xml_plist_value(xml, i, depth + 1, app_name)?;
+                }
+            }
+            Ok(XmlPlistValue::Other)
+        }
+        "true" | "false" => {
+            if !empty {
+                let body = read_leaf_element_text(xml, i, tag, app_name)?;
+                if !body.is_empty() {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        format!("<{tag}> element in Info.plist must be empty"),
+                    ));
+                }
+            }
+            Ok(XmlPlistValue::Other)
+        }
+        "integer" => {
+            if empty {
+                return Err(PackageError::invalid_bundle(app_name, "empty <integer> in Info.plist"));
+            }
+            let raw = read_leaf_element_text(xml, i, "integer", app_name)?;
+            validate_plist_integer(raw.trim(), app_name)?;
+            Ok(XmlPlistValue::Other)
+        }
+        "real" => {
+            if empty {
+                return Err(PackageError::invalid_bundle(app_name, "empty <real> in Info.plist"));
+            }
+            let raw = read_leaf_element_text(xml, i, "real", app_name)?;
+            validate_plist_real(raw.trim(), app_name)?;
+            Ok(XmlPlistValue::Other)
+        }
+        "data" => {
+            if !empty {
+                let raw = read_leaf_element_text(xml, i, "data", app_name)?;
+                validate_plist_base64(&raw, app_name)?;
+            }
+            Ok(XmlPlistValue::Other)
+        }
+        "date" => {
+            if empty {
+                return Err(PackageError::invalid_bundle(app_name, "empty <date> in Info.plist"));
+            }
+            let raw = read_leaf_element_text(xml, i, "date", app_name)?;
+            validate_plist_date(raw.trim(), app_name)?;
+            Ok(XmlPlistValue::Other)
+        }
+        _ => Err(PackageError::invalid_bundle(
+            app_name,
+            format!("unsupported XML plist element <{tag}> in Info.plist"),
+        )),
+    }
+}
+
+/// Strictly parse and validate the direct root `<dict>` child of `<plist>`, returning
+/// `(CFBundleIdentifier, CFBundleExecutable)` while validating all nested plist values
+/// and rejecting duplicate or non-string executable/identifier declarations.
+fn parse_xml_plist_root_dict(xml: &str, app_name: &str) -> Result<(Option<String>, Option<String>)> {
     let mut i = if xml.starts_with('\u{FEFF}') { 3 } else { 0 };
     skip_xml_trivia(xml, &mut i);
     let (root_name, root_empty) = read_open_tag(xml, &mut i, app_name)?;
@@ -560,51 +727,89 @@ fn parse_xml_plist_root_dict(
             format!("XML Info.plist root object must be <dict>, got <{child_name}>"),
         ));
     }
-    let mut out = std::collections::BTreeMap::new();
-    if dict_empty {
-        return Ok(out);
-    }
 
-    loop {
-        skip_xml_trivia(xml, &mut i);
-        if xml[i..].starts_with("</dict>") {
-            i += "</dict>".len();
-            break;
-        }
-        let (ktag, kempty) = read_open_tag(xml, &mut i, app_name)?;
-        if ktag != "key" {
-            return Err(PackageError::invalid_bundle(
-                app_name,
-                format!("expected <key> in Info.plist root <dict>, got <{ktag}>"),
-            ));
-        }
-        let key = if kempty { String::new() } else { read_leaf_element_text(xml, &mut i, "key", app_name)? };
+    let mut bundle_id: Option<String> = None;
+    let mut executable: Option<String> = None;
+    let mut saw_bundle_id = false;
+    let mut saw_executable = false;
 
-        skip_xml_trivia(xml, &mut i);
-        if xml[i..].starts_with("</dict>") {
-            return Err(PackageError::invalid_bundle(
-                app_name,
-                format!("Info.plist <key>{key}</key> is missing a value element"),
-            ));
-        }
-        let (vtag, vempty) = read_open_tag(xml, &mut i, app_name)?;
-        if vtag == "string" {
-            let val =
-                if vempty { String::new() } else { read_leaf_element_text(xml, &mut i, "string", app_name)? };
-            out.insert(key, val);
-        } else if !vempty {
-            skip_open_element_body(xml, &mut i, app_name)?;
+    if !dict_empty {
+        loop {
+            skip_xml_trivia(xml, &mut i);
+            if try_consume_close_tag(xml, &mut i, "dict", app_name)? {
+                break;
+            }
+            let (ktag, kempty) = read_open_tag(xml, &mut i, app_name)?;
+            if ktag != "key" {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    format!("expected <key> in Info.plist root <dict>, got <{ktag}>"),
+                ));
+            }
+            let key =
+                if kempty { String::new() } else { read_leaf_element_text(xml, &mut i, "key", app_name)? };
+
+            skip_xml_trivia(xml, &mut i);
+            if xml[i..].starts_with("</") {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    format!("Info.plist <key>{key}</key> is missing a value element"),
+                ));
+            }
+            let val = parse_xml_plist_value(xml, &mut i, 1, app_name)?;
+            if key == "CFBundleExecutable" {
+                if saw_executable {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        "duplicate CFBundleExecutable key in Info.plist",
+                    ));
+                }
+                saw_executable = true;
+                match val {
+                    XmlPlistValue::String(s) => executable = Some(s),
+                    XmlPlistValue::Other => {
+                        return Err(PackageError::invalid_bundle(
+                            app_name,
+                            "CFBundleExecutable in Info.plist must be a string",
+                        ));
+                    }
+                }
+            } else if key == "CFBundleIdentifier" {
+                if saw_bundle_id {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        "duplicate CFBundleIdentifier key in Info.plist",
+                    ));
+                }
+                saw_bundle_id = true;
+                match val {
+                    XmlPlistValue::String(s) => bundle_id = Some(s),
+                    XmlPlistValue::Other => {
+                        return Err(PackageError::invalid_bundle(
+                            app_name,
+                            "CFBundleIdentifier in Info.plist must be a string",
+                        ));
+                    }
+                }
+            }
         }
     }
 
     skip_xml_trivia(xml, &mut i);
-    if !xml[i..].starts_with("</plist>") {
+    if !try_consume_close_tag(xml, &mut i, "plist", app_name)? {
         return Err(PackageError::invalid_bundle(
             app_name,
             "XML Info.plist has extra elements after root <dict>",
         ));
     }
-    Ok(out)
+    skip_xml_trivia(xml, &mut i);
+    if i != xml.len() {
+        return Err(PackageError::invalid_bundle(
+            app_name,
+            "XML Info.plist has trailing content after </plist>",
+        ));
+    }
+    Ok((bundle_id, executable))
 }
 
 fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, Option<String>)> {
@@ -728,7 +933,8 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
     };
 
     // Validate the entire reachable bplist00 object graph from top_object so broken
-    // references or truncated objects anywhere in Info.plist are refused.
+    // references, truncated objects, or non-string dictionary keys anywhere in Info.plist
+    // are refused.
     let mut visiting = std::collections::BTreeSet::new();
     let mut validated = std::collections::BTreeSet::new();
     validate_bplist_object(
@@ -737,6 +943,7 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
         &offsets,
         object_ref_size,
         top_object,
+        0,
         &mut visiting,
         &mut validated,
         app_name,
@@ -758,9 +965,31 @@ fn parse_bplist00_keys(bytes: &[u8], app_name: &str) -> Result<(Option<String>, 
             PackageError::invalid_bundle(app_name, "bplist00 root dictionary key is not a string")
         })?;
         if key == "CFBundleIdentifier" {
-            bundle_id = decode_string(val_ref)?;
+            if bundle_id.is_some() {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "duplicate CFBundleIdentifier key in binary Info.plist",
+                ));
+            }
+            bundle_id = Some(decode_string(val_ref)?.ok_or_else(|| {
+                PackageError::invalid_bundle(
+                    app_name,
+                    "CFBundleIdentifier in binary Info.plist must be a string",
+                )
+            })?);
         } else if key == "CFBundleExecutable" {
-            executable = decode_string(val_ref)?;
+            if executable.is_some() {
+                return Err(PackageError::invalid_bundle(
+                    app_name,
+                    "duplicate CFBundleExecutable key in binary Info.plist",
+                ));
+            }
+            executable = Some(decode_string(val_ref)?.ok_or_else(|| {
+                PackageError::invalid_bundle(
+                    app_name,
+                    "CFBundleExecutable in binary Info.plist must be a string",
+                )
+            })?);
         }
     }
 
@@ -774,10 +1003,14 @@ fn validate_bplist_object(
     offsets: &[usize],
     object_ref_size: usize,
     obj_idx: usize,
+    depth: usize,
     visiting: &mut std::collections::BTreeSet<usize>,
     validated: &mut std::collections::BTreeSet<usize>,
     app_name: &str,
 ) -> Result<()> {
+    if depth > MAX_PLIST_DEPTH {
+        return Err(PackageError::invalid_bundle(app_name, "bplist00 nesting exceeds limit"));
+    }
     if validated.contains(&obj_idx) {
         return Ok(());
     }
@@ -926,6 +1159,7 @@ fn validate_bplist_object(
                     offsets,
                     object_ref_size,
                     child_ref,
+                    depth + 1,
                     visiting,
                     validated,
                     app_name,
@@ -947,12 +1181,25 @@ fn validate_bplist_object(
             for i in 0..pair_count {
                 let key_ref = read_be_uint(refs_start + i * object_ref_size, object_ref_size)?;
                 let val_ref = read_be_uint(refs_start + (pair_count + i) * object_ref_size, object_ref_size)?;
+                let key_off = *offsets.get(key_ref).ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "bplist00 dictionary key reference out of range")
+                })?;
+                let key_marker = *bytes.get(key_off).ok_or_else(|| {
+                    PackageError::invalid_bundle(app_name, "truncated bplist00 dictionary key object")
+                })?;
+                if !matches!(key_marker & 0xF0, 0x50 | 0x60 | 0x70) {
+                    return Err(PackageError::invalid_bundle(
+                        app_name,
+                        "bplist00 dictionary key is not a string",
+                    ));
+                }
                 validate_bplist_object(
                     bytes,
                     offset_table_offset,
                     offsets,
                     object_ref_size,
                     key_ref,
+                    depth + 1,
                     visiting,
                     validated,
                     app_name,
@@ -963,6 +1210,7 @@ fn validate_bplist_object(
                     offsets,
                     object_ref_size,
                     val_ref,
+                    depth + 1,
                     visiting,
                     validated,
                     app_name,

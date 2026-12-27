@@ -425,6 +425,15 @@ fn parse_xml_decl(xml: &str, i: &mut usize, format: &'static str) -> Result<()> 
                     format!("invalid XML declaration encoding '{enc}'"),
                 ));
             }
+            let compatible = enc.eq_ignore_ascii_case("utf-8")
+                || ((enc.eq_ignore_ascii_case("us-ascii") || enc.eq_ignore_ascii_case("ascii"))
+                    && xml.is_ascii());
+            if !compatible {
+                return Err(PackageError::invalid_format(
+                    format,
+                    format!("unsupported or mismatched XML declaration encoding '{enc}'"),
+                ));
+            }
             saw_encoding = true;
         } else if next_name == "standalone" && !saw_standalone {
             let sd = parse_decl_attr(i, "standalone")?;

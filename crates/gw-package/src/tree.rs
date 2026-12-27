@@ -239,8 +239,8 @@ impl FileTree {
 }
 
 /// Normalize `dest` (stripping trailing slashes / `.` so `lstat` does not follow a
-/// trailing-slash symlink like `out/`), verify it is a real directory without traversing
-/// symlinks, and create missing directory components safely.
+/// trailing-slash symlink like `out/`), verify every component prefix is a real directory
+/// without traversing symlinks, and create missing directory components safely.
 fn ensure_dest_real_dir(dest: &Path) -> Result<PathBuf> {
     let mut clean = PathBuf::new();
     for comp in dest.components() {
@@ -250,76 +250,38 @@ fn ensure_dest_real_dir(dest: &Path) -> Result<PathBuf> {
         return Err(PackageError::unsupported("destination path must not be empty"));
     }
 
-    // For relative destinations, verify every prefix component is a real directory
-    // (never following symlinks anywhere in e.g. `out/`, `out/sub`, or `out/existing`).
-    if clean.is_relative() {
-        let mut cur = PathBuf::new();
-        for comp in clean.components() {
-            cur.push(comp);
-            match comp {
-                std::path::Component::CurDir | std::path::Component::ParentDir => continue,
-                _ => {}
+    let mut cur = PathBuf::new();
+    for comp in clean.components() {
+        cur.push(comp);
+        match comp {
+            Component::RootDir | Component::Prefix(_) | Component::CurDir | Component::ParentDir => {
+                continue;
             }
-            match fs::symlink_metadata(&cur) {
-                Ok(meta) => {
-                    if !meta.file_type().is_dir() {
-                        return Err(PackageError::unsupported(format!(
-                            "destination {} is not a real directory",
-                            cur.display()
-                        )));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&cur)
-                        .map_err(|e| PackageError::io(format!("create dir {}", cur.display()), e))?;
-                }
-                Err(e) => {
-                    return Err(PackageError::io(format!("stat {}", cur.display()), e));
-                }
-            }
+            Component::Normal(_) => {}
         }
-        return Ok(clean);
-    }
-
-    // For absolute destinations, walk up to the deepest existing ancestor so trailing
-    // symlinks (like `/path/out/` or `/path/out/newsub`) are rejected while OS-level
-    // root symlinks (like `/tmp` -> `/private/tmp` on macOS) still work.
-    let mut missing_tail = Vec::new();
-    let mut probe = clean.as_path();
-    loop {
-        match fs::symlink_metadata(probe) {
+        // On macOS, /tmp -> /private/tmp, /var -> /private/var, /etc -> /private/etc
+        // are canonical OS-level root symlinks used by std::env::temp_dir().
+        #[cfg(target_os = "macos")]
+        if matches!(cur.to_str(), Some("/tmp" | "/var" | "/etc")) {
+            continue;
+        }
+        match fs::symlink_metadata(&cur) {
             Ok(meta) => {
                 if !meta.file_type().is_dir() {
                     return Err(PackageError::unsupported(format!(
                         "destination {} is not a real directory",
-                        probe.display()
+                        cur.display()
                     )));
                 }
-                break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(name) = probe.file_name() {
-                    missing_tail.push(name.to_os_string());
-                    match probe.parent() {
-                        Some(p) if !p.as_os_str().is_empty() => probe = p,
-                        _ => {
-                            return Err(PackageError::io(format!("stat {}", probe.display()), e));
-                        }
-                    }
-                } else {
-                    return Err(PackageError::io(format!("stat {}", probe.display()), e));
-                }
+                fs::create_dir(&cur)
+                    .map_err(|e| PackageError::io(format!("create dir {}", cur.display()), e))?;
             }
             Err(e) => {
-                return Err(PackageError::io(format!("stat {}", probe.display()), e));
+                return Err(PackageError::io(format!("stat {}", cur.display()), e));
             }
         }
-    }
-    let mut create_cur = probe.to_path_buf();
-    for name in missing_tail.into_iter().rev() {
-        create_cur.push(name);
-        fs::create_dir(&create_cur)
-            .map_err(|e| PackageError::io(format!("create dir {}", create_cur.display()), e))?;
     }
     Ok(clean)
 }
