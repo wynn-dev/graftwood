@@ -7,12 +7,12 @@ SRC := $(wildcard src/*.c)
 TESTS := ports messages descriptors notices processes threads events signals
 ifeq ($(ARCH),aarch64)
 TESTS += cpu raw
-BENCH := rtt rtt-raw raw-cost
+BENCH := rtt futex rtt-raw raw-cost
 FIXED := -ffixed-x18
 # Where programs for arm64 Macs start, and below the layer: see raw.c.
 AT := -no-pie -fno-pie -Wl,-Ttext-segment=0x100000000
 else
-BENCH := rtt
+BENCH := rtt futex
 AT := -fPIE -pie
 endif
 
@@ -34,6 +34,9 @@ $(OUT)/%: tests/%.c $(wildcard tests/*.h) $(OUT)/liblayer.so
 	$(PROGRAM) -o $@ $< $(LINK)
 $(OUT)/rtt: bench/rtt.c tests/t.h $(OUT)/liblayer.so
 	$(PROGRAM) -O2 -o $@ $< $(LINK)
+$(OUT)/futex: bench/futex.c
+	@mkdir -p $(OUT)
+	$(CC) -O2 -Wall -o $@ $<
 $(OUT)/rtt-raw: bench/rtt.c $(wildcard tests/*.h) $(OUT)/liblayer.so
 	$(PROGRAM) -O2 -DRAW -o $@ $< $(LINK)
 $(OUT)/raw-cost: bench/raw.c $(wildcard tests/*.h) $(OUT)/liblayer.so
