@@ -1,0 +1,26 @@
+name: layer
+on:
+  push:
+    branches: ["fleetd/T23545-*"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: host limits
+        run: |
+          set +e
+          id; uname -a; getconf PAGESIZE; nproc; free -m; lscpu | head -30
+          for f in kernel/seccomp/actions_avail kernel/yama/ptrace_scope kernel/unprivileged_userns_clone kernel/apparmor_restrict_unprivileged_userns kernel/io_uring_disabled kernel/perf_event_paranoid vm/mmap_min_addr vm/overcommit_memory vm/max_map_count vm/unprivileged_userfaultfd kernel/randomize_va_space fs/file-max; do echo "$f = $(cat /proc/sys/$f 2>&1)"; done
+          ulimit -a; df -h /dev/shm /tmp; grep -i -E 'seccomp|nonewprivs|capeff' /proc/self/status
+          unshare -Ur true; echo "userns exit $?"
+          cat /sys/devices/system/clocksource/clocksource0/current_clocksource; gcc --version | head -1; clang --version | head -1
+      - name: probe
+        run: gcc -O2 -w layer/probe/probe.c -o probe && ./probe
